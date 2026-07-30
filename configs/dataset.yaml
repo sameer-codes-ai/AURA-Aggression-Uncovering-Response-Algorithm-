@@ -1,0 +1,67 @@
+# All paths are relative to the repository root unless made absolute.
+image_size: 224
+clip_length: 16
+processed_dir: processed
+organized_ucf_dir: datasets/organized/ucf
+
+# Numeric identifiers are stable and are consumed by later training/evaluation phases.
+labels:
+  Normal: 0
+  Violence: 1
+  Abuse: 2
+  Robbery: 3
+  Accident: 4
+  Explosion: 5
+  Burglary: 6
+  Fire: 7
+  Theft: 8
+  Shooting: 9
+  Arrest: 10
+  Vandalism: 11
+
+# Source folder/category names are normalised (case, spaces, hyphens and underscores
+# are ignored) before this mapping is applied.
+label_aliases:
+  violence: Violence
+  fighting: Violence
+  fight: Violence
+  assault: Violence
+  nonviolence: Normal
+  nonviolent: Normal
+  normal: Normal
+  normalvideos: Normal
+  abuse: Abuse
+  robbery: Robbery
+  roadaccidents: Accident
+  accident: Accident
+  explosion: Explosion
+  burglary: Burglary
+  arson: Fire
+  fire: Fire
+  shoplifting: Theft
+  stealing: Theft
+  theft: Theft
+  shooting: Shooting
+  arrest: Arrest
+  vandalism: Vandalism
+
+sources:
+  real_life_violence:
+    type: folder_per_video
+    path: datasets/RealLifeViolenceDataset
+    split: train
+    categories:
+      ViolenceP: Violence
+      NonViolenceP: Normal
+  ucf_crime:
+    type: ucf_mixed_frames
+    # This may point at either the directory containing Train/ or Train itself.
+    path: datasets/UCF-Crime
+    split: train
+  shanghaitech:
+    type: shanghaitech_frames
+    path: datasets/ShanghaiTech/dataset/mp
+    split: train
+    # ShanghaiTech frame folders do not encode an event class. Change this after
+    # attaching the official annotations for anomaly-labelled training data.
+    default_label: Normal
