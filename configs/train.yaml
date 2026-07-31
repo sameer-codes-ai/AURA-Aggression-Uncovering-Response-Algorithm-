@@ -1,0 +1,16 @@
+# Default training configuration for AURA VideoMAE transfer learning
+pretrained_model_name: "MCG-NJU/videomae-base"
+epochs: 10
+batch_size: 4
+learning_rate: 0.00005
+weight_decay: 0.01
+freeze_backbone: true
+unfreeze_epoch: null
+dropout_rate: 0.1
+early_stopping_patience: 3
+early_stopping_min_delta: 0.001
+save_top_k: 1
+checkpoint_dir: "checkpoints"
+log_dir: "logs"
+gradient_accumulation_steps: 1
+max_grad_norm: 1.0

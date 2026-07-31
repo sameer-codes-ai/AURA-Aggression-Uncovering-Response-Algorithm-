@@ -1,6 +1,8 @@
 """AURA reusable components for video aggression detection."""
 
 from aura.dataset import AURAVideoDataset, DatasetLoadError, collate_video_clips, create_dataloader
+from aura.model import AURAVideoMAEClassifier, ModelError
+from aura.training import CheckpointManager, EarlyStopping, MetricsTracker, Trainer
 
 __version__ = "0.1.0"
 
@@ -9,4 +11,10 @@ __all__ = [
     "DatasetLoadError",
     "collate_video_clips",
     "create_dataloader",
+    "AURAVideoMAEClassifier",
+    "ModelError",
+    "CheckpointManager",
+    "EarlyStopping",
+    "MetricsTracker",
+    "Trainer",
 ]
