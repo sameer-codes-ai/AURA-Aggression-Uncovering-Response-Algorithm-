@@ -14,6 +14,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from aura.config import ConfigurationError, DatasetConfig
+from aura.dataset import AURAVideoDataset, DatasetLoadError, create_dataloader
 from aura.dataset_sources import DatasetLayoutError, inspect_sources, iter_all_samples, organize_ucf_frames
 from aura.preprocessing import process_samples
 
@@ -47,6 +48,10 @@ def build_parser() -> argparse.ArgumentParser:
     process_parser.add_argument("--workers", type=int, default=1, help="I/O worker threads (default: 1).")
     process_parser.add_argument("--overwrite", action="store_true", help="Replace existing processed clips.")
     process_parser.add_argument("--dry-run", action="store_true", help="List planned clips without writing files.")
+
+    verify_parser = subparsers.add_parser("verify-loader", help="Validate loading processed clips with AURAVideoDataset.")
+    verify_parser.add_argument("--split", default="train", help="Dataset split to verify (default: train).")
+    verify_parser.add_argument("--batch-size", type=int, default=4, help="DataLoader batch size (default: 4).")
     return parser
 
 
@@ -91,6 +96,8 @@ def main(argv: list[str] | None = None) -> int:
                 for result in summary.results:
                     print(f"PLAN  {result.output_path}")
             return 1 if summary.failed else 0
+        if args.command == "verify-loader":
+            return _verify_loader(config, args.split, args.batch_size)
     except (ConfigurationError, DatasetLayoutError, ValueError) as error:
         LOGGER.error("%s", error)
         return 2
@@ -125,6 +132,39 @@ def _inspect(config: DatasetConfig, sources: list[str] | None, as_json: bool) ->
             f"{report.source_name:20} {str(report.exists):6} {report.videos:8d} "
             f"{report.frames:8d} {label_text}"
         )
+    return 0
+
+
+def _verify_loader(config: DatasetConfig, split: str, batch_size: int) -> int:
+    try:
+        dataset = AURAVideoDataset(config.processed_dir, split=split, config=config)
+    except DatasetLoadError as error:
+        LOGGER.error("Failed to load dataset split %r: %s", split, error)
+        return 2
+
+    print(f"Loaded {len(dataset)} preprocessed clip(s) for split '{split}'.")
+    print(f"Classes ({dataset.num_classes}): {dataset.label_to_id}")
+    print(f"Class distribution: {dataset.class_counts}")
+
+    if len(dataset) == 0:
+        print("Note: Dataset has 0 clips. Run 'python scripts/prepare_dataset.py process' to generate clips.")
+        return 0
+
+    first = dataset[0]
+    shape = getattr(first["pixel_values"], "shape", type(first["pixel_values"]))
+    print(f"Sample 0 clip_id: {first['clip_id']}")
+    print(f"Sample 0 label: {first['label_name']} ({first['label']})")
+    print(f"Sample 0 pixel_values shape: {shape}")
+
+    try:
+        dataloader = create_dataloader(dataset, batch_size=batch_size, shuffle=False)
+        batch = next(iter(dataloader))
+        batch_shape = getattr(batch["pixel_values"], "shape", type(batch["pixel_values"]))
+        print(f"First DataLoader batch pixel_values shape: {batch_shape}")
+        print(f"First DataLoader batch labels: {batch['labels']}")
+    except RuntimeError as error:
+        print(f"DataLoader notice: {error}")
+
     return 0
 
 
