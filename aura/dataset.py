@@ -12,6 +12,8 @@ from aura.config import ConfigurationError, DatasetConfig
 
 LOGGER = logging.getLogger(__name__)
 
+IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".bmp", ".webp"})
+
 try:
     import numpy as np
     IMAGENET_MEAN: np.ndarray | None = np.array([0.485, 0.456, 0.406], dtype=np.float32)
