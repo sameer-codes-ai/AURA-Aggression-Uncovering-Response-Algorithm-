@@ -31,6 +31,12 @@ except ImportError:  # pragma: no cover
     _TENSORBOARD_AVAILABLE = False
     SummaryWriter = Any  # type: ignore[misc, assignment]
 
+try:
+    from tqdm import tqdm
+    _TQDM_AVAILABLE = True
+except ImportError:  # pragma: no cover
+    _TQDM_AVAILABLE = False
+
 
 class EarlyStopping:
     """Early stopping callback to halt training when validation metric stops improving."""
@@ -252,7 +258,13 @@ class Trainer:
         if hasattr(self.model, "train"):
             self.model.train()
 
-        for batch_idx, batch in enumerate(self.train_dataloader, start=1):
+        dataloader_iter = (
+            tqdm(self.train_dataloader, desc=f"Train Epoch [{epoch}/{self.epochs}]", leave=False)
+            if _TQDM_AVAILABLE
+            else self.train_dataloader
+        )
+
+        for batch_idx, batch in enumerate(dataloader_iter, start=1):
             if not _TORCH_AVAILABLE:
                 continue
 
@@ -273,6 +285,13 @@ class Trainer:
             loss_val = loss.item() if loss is not None else 0.0
             tracker.update(loss_val, logits, labels)
 
+            if _TQDM_AVAILABLE and hasattr(dataloader_iter, "set_postfix"):
+                current_summary = tracker.get_summary()
+                dataloader_iter.set_postfix(
+                    loss=f"{current_summary.loss:.4f}",
+                    acc=f"{current_summary.accuracy:.4f}",
+                )
+
         if self.scheduler is not None:
             self.scheduler.step()
 
@@ -288,13 +307,26 @@ class Trainer:
             self.model.eval()
 
         if _TORCH_AVAILABLE:
+            dataloader_iter = (
+                tqdm(self.val_dataloader, desc="Validation Pass", leave=False)
+                if _TQDM_AVAILABLE
+                else self.val_dataloader
+            )
+
             with torch.no_grad():
-                for batch in self.val_dataloader:
+                for batch in dataloader_iter:
                     pixel_values = batch["pixel_values"].to(self.device)
                     labels = batch["labels"].to(self.device)
                     outputs = self.model(pixel_values=pixel_values, labels=labels)
                     loss_val = outputs["loss"].item() if outputs["loss"] is not None else 0.0
                     tracker.update(loss_val, outputs["logits"], labels)
+
+                    if _TQDM_AVAILABLE and hasattr(dataloader_iter, "set_postfix"):
+                        current_summary = tracker.get_summary()
+                        dataloader_iter.set_postfix(
+                            val_loss=f"{current_summary.loss:.4f}",
+                            val_acc=f"{current_summary.accuracy:.4f}",
+                        )
 
         return tracker.get_summary()
 
