@@ -7,20 +7,25 @@ from typing import Any
 
 LOGGER = logging.getLogger(__name__)
 
+_TORCH_IMPORT_ERROR: Exception | None = None
+_TRANSFORMERS_IMPORT_ERROR: Exception | None = None
+
 try:
     import torch
     import torch.nn as nn
     _TORCH_AVAILABLE = True
-except ImportError:  # pragma: no cover - optional until dependencies installed.
+except ImportError as err:  # pragma: no cover
     _TORCH_AVAILABLE = False
+    _TORCH_IMPORT_ERROR = err
     class nn:  # type: ignore[no-redef]
         Module = object
 
 try:
     from transformers import VideoMAEForVideoClassification
     _TRANSFORMERS_AVAILABLE = True
-except ImportError:  # pragma: no cover - optional until dependencies installed.
+except ImportError as err:  # pragma: no cover
     _TRANSFORMERS_AVAILABLE = False
+    _TRANSFORMERS_IMPORT_ERROR = err
     VideoMAEForVideoClassification = Any  # type: ignore[assignment, misc]
 
 
@@ -40,23 +45,18 @@ class AURAVideoMAEClassifier(nn.Module):
         freeze_backbone: bool = True,
         dropout_rate: float = 0.1,
     ) -> None:
-        """Initialize the VideoMAE classifier.
-
-        Args:
-            num_classes: Number of target output classes.
-            id2label: Optional mapping from integer ID to string label.
-            label2id: Optional mapping from string label to integer ID.
-            pretrained_model_name_or_path: Hugging Face model checkpoint path or name.
-            freeze_backbone: If True, freezes VideoMAE encoder parameters initially.
-            dropout_rate: Dropout rate for classification head.
-        """
+        """Initialize the VideoMAE classifier."""
         super().__init__()
-        if not _TORCH_AVAILABLE or not _TRANSFORMERS_AVAILABLE:
-            LOGGER.warning("PyTorch or Transformers not installed; model placeholder initialized.")
-            self.model = None
-            self.num_classes = num_classes
-            self.freeze_backbone_flag = freeze_backbone
-            return
+
+        if not _TORCH_AVAILABLE:
+            raise ModelError(
+                f"PyTorch ('torch') is not installed in the active Python environment: {_TORCH_IMPORT_ERROR}"
+            )
+        if not _TRANSFORMERS_AVAILABLE:
+            raise ModelError(
+                "Hugging Face 'transformers' is not installed in the active Python environment. "
+                f"Please run 'pip install transformers'. Error: {_TRANSFORMERS_IMPORT_ERROR}"
+            )
 
         if id2label is None:
             id2label = {i: f"CLASS_{i}" for i in range(num_classes)}
@@ -92,11 +92,16 @@ class AURAVideoMAEClassifier(nn.Module):
             self.unfreeze_backbone()
 
     def freeze_backbone(self) -> None:
-        """Freeze parameters of the VideoMAE backbone encoder."""
+        """Freeze parameters of the VideoMAE backbone encoder, keeping classifier head trainable."""
         if self.model is None or not hasattr(self.model, "videomae"):
             return
         for param in self.model.videomae.parameters():
             param.requires_grad = False
+
+        if hasattr(self.model, "classifier"):
+            for param in self.model.classifier.parameters():
+                param.requires_grad = True
+
         self.freeze_backbone_flag = True
         trainable, total = self.get_trainable_parameters_count()
         LOGGER.info("VideoMAE backbone frozen. Trainable parameters: %d / %d", trainable, total)
@@ -116,12 +121,10 @@ class AURAVideoMAEClassifier(nn.Module):
         if self.model is None or not hasattr(self.model, "videomae"):
             return
         self.freeze_backbone()
-        # Unfreeze classifier head
         if hasattr(self.model, "classifier"):
             for param in self.model.classifier.parameters():
                 param.requires_grad = True
 
-        # Unfreeze last n encoder layers
         encoder_layers = self.model.videomae.encoder.layer
         num_layers = len(encoder_layers)
         for layer in encoder_layers[max(0, num_layers - n):]:
@@ -144,15 +147,7 @@ class AURAVideoMAEClassifier(nn.Module):
         pixel_values: torch.Tensor,
         labels: torch.Tensor | None = None,
     ) -> dict[str, Any]:
-        """Forward pass through VideoMAE.
-
-        Args:
-            pixel_values: Tensor of shape (batch_size, clip_length, channels, height, width).
-            labels: Optional Tensor of ground-truth target labels.
-
-        Returns:
-            Dictionary containing 'logits', 'loss' (if labels provided), and 'loss_dict'.
-        """
+        """Forward pass through VideoMAE."""
         if self.model is None:
             raise ModelError("Model was initialized without PyTorch/Transformers dependencies.")
 

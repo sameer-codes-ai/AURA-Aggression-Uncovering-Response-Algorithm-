@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from aura.model import AURAVideoMAEClassifier
+from aura.model import AURAVideoMAEClassifier, ModelError
 
 try:
     import torch
@@ -13,9 +13,13 @@ except ImportError:
 
 
 def test_model_initialization_without_crash() -> None:
-    model = AURAVideoMAEClassifier(num_classes=5, freeze_backbone=True)
-    assert model.num_classes == 5
-    assert model.freeze_backbone_flag is True
+    if not HAS_DEPENDENCIES:
+        with pytest.raises(ModelError):
+            AURAVideoMAEClassifier(num_classes=5, freeze_backbone=True)
+    else:
+        model = AURAVideoMAEClassifier(num_classes=5, freeze_backbone=True)
+        assert model.num_classes == 5
+        assert model.freeze_backbone_flag is True
 
 
 def test_model_freezing_and_unfreezing_logic() -> None:
