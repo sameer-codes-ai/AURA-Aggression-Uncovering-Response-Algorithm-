@@ -5,6 +5,7 @@ from aura.evaluation import EvaluationMetrics, Evaluator, compute_metrics, save_
 from aura.inference import InferenceEngine, PredictionResult
 from aura.model import AURAVideoMAEClassifier, ModelError
 from aura.training import CheckpointManager, EarlyStopping, MetricsTracker, Trainer
+from aura.visualization import AttentionVisualizer, export_publication_figures, plot_roc_pr_curves, plot_training_history
 
 __version__ = "0.1.0"
 
@@ -25,4 +26,8 @@ __all__ = [
     "save_evaluation_report",
     "InferenceEngine",
     "PredictionResult",
+    "AttentionVisualizer",
+    "plot_training_history",
+    "plot_roc_pr_curves",
+    "export_publication_figures",
 ]
