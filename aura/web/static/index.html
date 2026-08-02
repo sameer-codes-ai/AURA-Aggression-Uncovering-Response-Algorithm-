@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AURA — Real-Time Video Aggression & Anomaly Detection</title>
+  <!-- Google Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- App Container -->
+  <div class="app-container">
+    
+    <!-- Top Navigation Bar -->
+    <header class="navbar">
+      <div class="brand">
+        <div class="logo-icon">⚡</div>
+        <div class="brand-text">
+          <span class="brand-name">AURA</span>
+          <span class="brand-subtitle">Aggression Uncovering Response Algorithm</span>
+        </div>
+      </div>
+
+      <nav class="nav-tabs">
+        <button class="nav-btn active" data-tab="live">Live Stream</button>
+        <button class="nav-btn" data-tab="upload">Video Analysis</button>
+        <button class="nav-btn" data-tab="analytics">Model Analytics</button>
+      </nav>
+
+      <div class="status-indicator">
+        <span class="status-dot online"></span>
+        <span id="system-status-text">System Ready</span>
+      </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="main-content">
+
+      <!-- TAB 1: LIVE STREAM -->
+      <section id="tab-live" class="tab-pane active">
+        <div class="grid-2col">
+          <!-- Video Stream Card -->
+          <div class="glass-card video-card">
+            <div class="card-header">
+              <h2>Live Camera Feed</h2>
+              <div class="badge badge-normal" id="live-threat-badge">STATUS: SECURE</div>
+            </div>
+            
+            <div class="video-container">
+              <video id="webcam-video" autoplay playsinline muted></video>
+              <canvas id="annotation-canvas"></canvas>
+              <div class="video-overlay-info">
+                <span id="fps-counter">FPS: --</span>
+                <span id="confidence-meter">Confidence: --%</span>
+              </div>
+            </div>
+
+            <div class="controls-row">
+              <button class="btn btn-primary" id="btn-toggle-cam">Start Camera</button>
+              <select id="camera-select" class="select-input">
+                <option value="0">Default Camera (0)</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Real-Time Metrics & Event Log -->
+          <div class="side-panel">
+            <!-- Threat Meter Card -->
+            <div class="glass-card threat-meter-card">
+              <h3>Live Threat Assessment</h3>
+              <div class="gauge-container">
+                <div class="gauge-bar">
+                  <div class="gauge-fill" id="gauge-fill" style="width: 15%;"></div>
+                </div>
+                <div class="gauge-labels">
+                  <span>Normal</span>
+                  <span id="predicted-class-name">NORMAL</span>
+                  <span>Anomaly</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Activity Event Log Card -->
+            <div class="glass-card log-card">
+              <h3>Real-Time Event Log</h3>
+              <div class="log-feed" id="event-log-feed">
+                <div class="log-item info">
+                  <span class="time">00:00:00</span>
+                  <span class="msg">AURA Monitoring System initialized.</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: VIDEO ANALYSIS UPLOAD -->
+      <section id="tab-upload" class="tab-pane">
+        <div class="grid-2col">
+          <!-- Upload Drop Zone Card -->
+          <div class="glass-card upload-card">
+            <h2>Analyze Video File</h2>
+            <p>Upload a video clip (MP4, AVI, MKV) for automated 16-frame VideoMAE classification.</p>
+            
+            <div class="drop-zone" id="drop-zone">
+              <div class="drop-icon">📁</div>
+              <p class="drop-text">Drag & drop your video file here, or <span class="browse-link">browse files</span></p>
+              <input type="file" id="file-input" accept="video/*" hidden />
+            </div>
+
+            <div class="file-progress-container hidden" id="file-progress-container">
+              <div class="file-info">
+                <span id="upload-filename">sample_video.mp4</span>
+                <span id="upload-status-text">Processing...</span>
+              </div>
+              <div class="progress-bar">
+                <div class="progress-fill" id="upload-progress-fill"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Result Preview Card -->
+          <div class="glass-card result-card">
+            <h2>Analysis Results</h2>
+            <div class="result-placeholder" id="result-placeholder">
+              <p>Upload a video to view prediction analysis and annotated clip playback.</p>
+            </div>
+            
+            <div class="result-content hidden" id="result-content">
+              <div class="prediction-summary-box">
+                <div class="pred-label-title" id="res-pred-label">VIOLENCE</div>
+                <div class="pred-confidence" id="res-pred-conf">98.4% Confidence</div>
+              </div>
+              
+              <div class="annotated-video-player">
+                <video id="annotated-result-video" controls></video>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: MODEL ANALYTICS -->
+      <section id="tab-analytics" class="tab-pane">
+        <div class="glass-card analytics-card">
+          <h2>Evaluation & Performance Metrics</h2>
+          <p>Quantitative evaluation summary generated by <code>scripts/evaluate.py</code>.</p>
+          
+          <div class="metrics-grid" id="metrics-grid">
+            <div class="metric-box">
+              <div class="metric-value" id="val-accuracy">--</div>
+              <div class="metric-label">Accuracy</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-value" id="val-precision">--</div>
+              <div class="metric-label">Precision (Macro)</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-value" id="val-recall">--</div>
+              <div class="metric-label">Recall (Macro)</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-value" id="val-f1">--</div>
+              <div class="metric-label">F1 Score (Macro)</div>
+            </div>
+          </div>
+
+          <div class="report-text-container">
+            <h3>Classification Report</h3>
+            <pre class="report-code" id="report-code-block">Loading evaluation report...</pre>
+          </div>
+        </div>
+      </section>
+
+    </main>
+
+    <!-- Footer -->
+    <footer class="footer">
+      <span>AURA Research System — Powered by VideoMAE & PyTorch</span>
+    </footer>
+
+  </div>
+
+  <script src="main.js"></script>
+</body>
+</html>
