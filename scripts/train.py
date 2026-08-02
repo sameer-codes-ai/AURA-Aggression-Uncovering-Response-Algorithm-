@@ -172,10 +172,13 @@ def main(argv: list[str] | None = None) -> int:
             freeze_backbone=freeze_backbone,
         )
 
+        start_epoch = 1
         if args.resume and args.resume.is_file():
             LOGGER.info("Resuming training from checkpoint: %s", args.resume)
             manager = CheckpointManager(checkpoint_dir)
-            manager.load_checkpoint(args.resume, model, device=device_str)
+            checkpoint = manager.load_checkpoint(args.resume, model, device=device_str)
+            start_epoch = checkpoint.get("epoch", 0) + 1
+            LOGGER.info("Resuming at epoch %d", start_epoch)
 
         trainer = Trainer(
             model=model,
@@ -188,7 +191,7 @@ def main(argv: list[str] | None = None) -> int:
             unfreeze_epoch=unfreeze_epoch,
         )
 
-        summary = trainer.fit()
+        summary = trainer.fit(start_epoch=start_epoch)
         print("\n--- Training Complete ---")
         print(f"Best Validation Loss: {summary['best_val_loss']:.4f}")
         return 0

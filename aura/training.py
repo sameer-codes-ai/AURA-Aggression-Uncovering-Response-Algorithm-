@@ -330,13 +330,13 @@ class Trainer:
 
         return tracker.get_summary()
 
-    def fit(self) -> dict[str, Any]:
+    def fit(self, start_epoch: int = 1) -> dict[str, Any]:
         """Execute full training and validation across epochs."""
-        LOGGER.info("Starting VideoMAE training for %d epochs on device: %s", self.epochs, self.device)
+        LOGGER.info("Starting VideoMAE training from epoch %d to %d on device: %s", start_epoch, self.epochs, self.device)
         best_val_loss = float("inf")
         history: list[dict[str, Any]] = []
 
-        for epoch in range(1, self.epochs + 1):
+        for epoch in range(start_epoch, self.epochs + 1):
             if self.unfreeze_epoch is not None and epoch == self.unfreeze_epoch:
                 LOGGER.info("Epoch %d: Unfreezing VideoMAE backbone for fine-tuning.", epoch)
                 if hasattr(self.model, "unfreeze_backbone"):
