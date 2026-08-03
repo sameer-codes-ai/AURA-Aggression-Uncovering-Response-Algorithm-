@@ -44,6 +44,12 @@ try:
 except ImportError:
     _SKLEARN_AVAILABLE = False
 
+try:
+    from tqdm import tqdm
+    _TQDM_AVAILABLE = True
+except ImportError:  # pragma: no cover
+    _TQDM_AVAILABLE = False
+
 
 class AttentionVisualizer:
     """Extracts and overlays VideoMAE self-attention maps onto video frame clips."""
@@ -95,7 +101,13 @@ class AttentionVisualizer:
                 hook.remove()
 
         annotated_frames: list[np.ndarray] = []
-        for idx, frame in enumerate(frames):
+        frames_iter = (
+            tqdm(enumerate(frames), total=len(frames), desc="Rendering Attention Heatmaps", unit="frame")
+            if _TQDM_AVAILABLE
+            else enumerate(frames)
+        )
+
+        for idx, frame in frames_iter:
             if isinstance(frame, Image.Image):
                 img_arr = cv2.cvtColor(np.array(frame.convert("RGB")), cv2.COLOR_RGB2BGR)
             else:

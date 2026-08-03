@@ -37,6 +37,12 @@ try:
 except ImportError:
     _TORCH_AVAILABLE = False
 
+try:
+    from tqdm import tqdm
+    _TQDM_AVAILABLE = True
+except ImportError:  # pragma: no cover
+    _TQDM_AVAILABLE = False
+
 
 @dataclass(frozen=True, slots=True)
 class PredictionResult:
@@ -175,6 +181,13 @@ class InferenceEngine:
         t_start = time.time()
         processed_count = 0
 
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        pbar = (
+            tqdm(total=total_frames, desc=f"Processing {vpath.name}", unit="frame")
+            if _TQDM_AVAILABLE and total_frames > 0
+            else None
+        )
+
         try:
             while True:
                 ret, frame = cap.read()
@@ -198,7 +211,13 @@ class InferenceEngine:
                 if writer is not None:
                     writer.write(annotated)
 
+                if pbar is not None:
+                    pbar.update(1)
+                    pbar.set_postfix(pred=current_pred.class_name, conf=f"{current_pred.confidence * 100:.1f}%")
+
         finally:
+            if pbar is not None:
+                pbar.close()
             cap.release()
             if writer is not None:
                 writer.release()

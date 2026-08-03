@@ -39,6 +39,12 @@ try:
 except ImportError:
     _MATPLOTLIB_AVAILABLE = False
 
+try:
+    from tqdm import tqdm
+    _TQDM_AVAILABLE = True
+except ImportError:  # pragma: no cover
+    _TQDM_AVAILABLE = False
+
 
 @dataclass
 class EvaluationMetrics:
@@ -256,8 +262,14 @@ class Evaluator:
         if _TORCH_AVAILABLE:
             import torch.nn.functional as F
 
+            dataloader_iter = (
+                tqdm(self.dataloader, desc="Evaluating Dataset Split", unit="batch", leave=False)
+                if _TQDM_AVAILABLE
+                else self.dataloader
+            )
+
             with torch.no_grad():
-                for batch in self.dataloader:
+                for batch in dataloader_iter:
                     pixel_values = batch["pixel_values"].to(self.device)
                     labels = batch["labels"].to(self.device)
 

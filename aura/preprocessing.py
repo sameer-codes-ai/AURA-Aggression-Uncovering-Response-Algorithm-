@@ -20,6 +20,12 @@ from aura.dataset_sources import VideoSample
 
 LOGGER = logging.getLogger(__name__)
 
+try:
+    from tqdm import tqdm
+    _TQDM_AVAILABLE = True
+except ImportError:  # pragma: no cover
+    _TQDM_AVAILABLE = False
+
 
 class PreprocessingError(RuntimeError):
     """Raised when a source sample cannot be converted into a clip."""
@@ -75,14 +81,20 @@ def process_samples(
 
     results: list[ProcessResult] = []
     if workers == 1:
-        for sample in items:
+        iterator = tqdm(items, desc="Processing Clips", unit="clip") if _TQDM_AVAILABLE else items
+        for sample in iterator:
             results.append(_process_one(config, sample, overwrite=overwrite))
     else:
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="aura-preprocess") as pool:
             futures = {
                 pool.submit(_process_one, config, sample, overwrite=overwrite): sample for sample in items
             }
-            for future in as_completed(futures):
+            futures_iter = (
+                tqdm(as_completed(futures), total=len(futures), desc=f"Processing Clips ({workers} workers)", unit="clip")
+                if _TQDM_AVAILABLE
+                else as_completed(futures)
+            )
+            for future in futures_iter:
                 sample = futures[future]
                 try:
                     results.append(future.result())

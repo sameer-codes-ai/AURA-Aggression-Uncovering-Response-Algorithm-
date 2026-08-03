@@ -13,6 +13,12 @@ from typing import Iterable, Literal
 from aura.config import ConfigurationError, DatasetConfig, SourceConfig
 
 LOGGER = logging.getLogger(__name__)
+
+try:
+    from tqdm import tqdm
+    _TQDM_AVAILABLE = True
+except ImportError:  # pragma: no cover
+    _TQDM_AVAILABLE = False
 IMAGE_EXTENSIONS = frozenset({".bmp", ".jpeg", ".jpg", ".png", ".webp"})
 VIDEO_EXTENSIONS = frozenset({".avi", ".mkv", ".mov", ".mp4", ".mpeg", ".mpg", ".webm"})
 _FRAME_SUFFIX = re.compile(r"^(?P<video>.+)_(?P<index>\d+)$")
@@ -130,7 +136,12 @@ def organize_ucf_frames(
     output_root = config.organized_ucf_dir / source.split
     groups = _ucf_frame_groups(source)
     written = skipped = frame_count = 0
-    for (category, video_id), frames in groups.items():
+    group_items = (
+        tqdm(groups.items(), desc="Organizing UCF Video Frames", unit="video")
+        if _TQDM_AVAILABLE
+        else groups.items()
+    )
+    for (category, video_id), frames in group_items:
         target = output_root / category / video_id
         if target.exists() and not overwrite:
             skipped += 1
