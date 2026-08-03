@@ -4,6 +4,7 @@ from aura.dataset import AURAVideoDataset, DatasetLoadError, collate_video_clips
 from aura.evaluation import EvaluationMetrics, Evaluator, compute_metrics, save_evaluation_report
 from aura.inference import InferenceEngine, PredictionResult
 from aura.model import AURAVideoMAEClassifier, ModelError
+from aura.optimization import ONNXInferenceSession, OptimizationError, export_to_onnx, quantize_onnx_model
 from aura.training import CheckpointManager, EarlyStopping, MetricsTracker, Trainer
 from aura.visualization import AttentionVisualizer, export_publication_figures, plot_roc_pr_curves, plot_training_history
 
@@ -30,4 +31,8 @@ __all__ = [
     "plot_training_history",
     "plot_roc_pr_curves",
     "export_publication_figures",
+    "export_to_onnx",
+    "quantize_onnx_model",
+    "ONNXInferenceSession",
+    "OptimizationError",
 ]
