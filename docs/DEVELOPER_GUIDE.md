@@ -1,0 +1,104 @@
+# AURA Developer & Architecture Guide
+
+Welcome to the **AURA (Aggression Uncovering Response Algorithm)** developer guide. This document explains the codebase architecture, module responsibilities, custom dataset integration, and extension workflows.
+
+---
+
+## 1. Directory Structure & Architecture Overview
+
+```
+AURA-Aggression-Uncovering-Response-Algorithm/
+├── aura/                       # Reusable core Python package
+│   ├── __init__.py             # Exports top-level API components
+│   ├── config.py               # YAML configuration loader & validation
+│   ├── dataset.py              # PyTorch AURAVideoDataset & DataLoader
+│   ├── dataset_sources.py      # UCF-Crime, Real Life Violence, ShanghaiTech discovery
+│   ├── evaluation.py           # Evaluator, confusion matrix & metrics computation
+│   ├── inference.py            # Real-time sliding window & video annotation engine
+│   ├── model.py                # AURAVideoMAEClassifier (HuggingFace VideoMAE wrapper)
+│   ├── optimization.py         # ONNX graph export, INT8 quantization & session
+│   ├── preprocessing.py        # 16-frame uniform sampler & PIL image processor
+│   ├── training.py             # Trainer, EarlyStopping, CheckpointManager & tqdm bars
+│   ├── visualization.py        # AttentionVisualizer, ROC/PR curves & paper figures
+│   └── web/                    # Real-Time Web Monitoring Dashboard
+│       ├── app.py              # Zero-dependency HTTP server & REST APIs
+│       └── static/             # Single-page web UI (index.html, styles.css, main.js)
+├── configs/                    # YAML configuration files
+│   ├── dataset.yaml            # Paths, split ratios, and 12-class mappings
+│   └── train.yaml              # Training hyperparameters, learning rates, epochs
+├── scripts/                    # Command-Line Interfaces (CLIs)
+│   ├── prepare_dataset.py      # Dataset inspect, organize, process & loader verification
+│   ├── train.py                # Model fine-tuning & checkpoint resumption CLI
+│   ├── evaluate.py             # Test split evaluation & metrics exporter
+│   ├── infer.py                # Video file, directory, and live webcam prediction CLI
+│   ├── run_dashboard.py        # Web dashboard & monitoring server launcher
+│   ├── visualize.py            # Attention heatmap & publication figure generator
+│   └── export_onnx.py          # PyTorch to ONNX converter & INT8 quantizer
+├── paper/                      # Academic research paper pre-print & BibTeX
+├── tests/                      # Pytest unit test suite (100% passing)
+├── checkpoints/                # Saved PyTorch (.pt) and ONNX (.onnx) model checkpoints
+├── outputs/                    # Processed evaluation reports, plots & web uploads
+├── README.md                   # Repository overview & quick start
+└── MODEL_CARD.md               # Hugging Face-style model documentation
+```
+
+---
+
+## 2. Extending AURA with Custom Datasets
+
+To add a new video dataset source:
+
+1. Add your dataset folder structure under `data/raw/your_dataset_name`.
+2. Add a new `SourceConfig` entry in `configs/dataset.yaml`:
+   ```yaml
+   sources:
+     - name: "my_custom_dataset"
+       source_type: "folder_per_class" # or "folder_per_video", "ucf_mixed_frames"
+       root_dir: "data/raw/my_custom_dataset"
+       split: "train"
+       enabled: true
+   ```
+3. Run dataset inspection and clip preprocessing:
+   ```powershell
+   python scripts/prepare_dataset.py inspect
+   python scripts/prepare_dataset.py process --workers 4
+   ```
+
+---
+
+## 3. Customizing Model Backbone & Head
+
+The `AURAVideoMAEClassifier` in `aura/model.py` wraps Hugging Face's `VideoMAEForVideoClassification`:
+- To unfreeze more encoder layers during fine-tuning:
+  ```python
+  model.unfreeze_last_n_layers(n=4)
+  ```
+- To inspect total trainable parameters:
+  ```python
+  count = model.get_trainable_parameters_count()
+  print(f"Trainable Parameters: {count['trainable']:,}")
+  ```
+
+---
+
+## 4. Running the Complete CLI Suite
+
+```powershell
+# 1. Preprocess Clips
+python scripts/prepare_dataset.py process --workers 4
+
+# 2. Fine-Tune Model
+python scripts/train.py --resume checkpoints/latest.pt --epochs 10 --batch-size 4 --lr 5e-5
+
+# 3. Evaluate Metrics & Confusion Matrix
+python scripts/evaluate.py --checkpoint checkpoints/best.pt --split train --output-dir outputs/eval_results
+
+# 4. Run Video Inference
+python scripts/infer.py --checkpoint checkpoints/best.pt --source sample.mp4 --output outputs/annotated.mp4
+
+# 5. Launch Web Dashboard
+python scripts/run_dashboard.py --port 8000
+
+# 6. Export ONNX & INT8 Quantized Model
+python scripts/export_onnx.py --checkpoint checkpoints/best.pt --quantize --verify
+```
