@@ -148,8 +148,11 @@ def plot_training_history(history: list[dict[str, Any]], output_dir: str | Path)
     target_dir.mkdir(parents=True, exist_ok=True)
     out_files: dict[str, Path] = {}
 
-    if not _MATPLOTLIB_AVAILABLE or not history:
-        LOGGER.warning("Matplotlib not available or history empty; training plot skipped.")
+    if not _MATPLOTLIB_AVAILABLE:
+        LOGGER.warning("Matplotlib ('matplotlib') is not installed in environment. Training plot skipped. Run: pip install matplotlib")
+        return out_files
+    if not history:
+        LOGGER.warning("Training history list is empty. Training plot skipped.")
         return out_files
 
     epochs = [item.get("epoch", idx + 1) for idx, item in enumerate(history)]
@@ -204,8 +207,19 @@ def plot_roc_pr_curves(
     target_dir.mkdir(parents=True, exist_ok=True)
     out_files: dict[str, Path] = {}
 
-    if not _MATPLOTLIB_AVAILABLE or not _SKLEARN_AVAILABLE or not _NUMPY_AVAILABLE or len(y_true) == 0:
-        LOGGER.warning("Dependencies missing or data empty; ROC/PR curves skipped.")
+    missing_deps = []
+    if not _MATPLOTLIB_AVAILABLE:
+        missing_deps.append("matplotlib")
+    if not _SKLEARN_AVAILABLE:
+        missing_deps.append("scikit-learn")
+    if not _NUMPY_AVAILABLE:
+        missing_deps.append("numpy")
+
+    if missing_deps:
+        LOGGER.warning("Missing required libraries (%s) for ROC/PR curves. Run: pip install %s", ", ".join(missing_deps), " ".join(missing_deps))
+        return out_files
+    if len(y_true) == 0:
+        LOGGER.warning("y_true data sequence is empty; ROC/PR curves skipped.")
         return out_files
 
     y_t = np.array(y_true)

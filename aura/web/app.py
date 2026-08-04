@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import cgi
 from http import HTTPStatus
 from http.server import HTTPServer, SimpleHTTPRequestHandler
 import json
@@ -80,18 +79,10 @@ class AURADashboardHandler(SimpleHTTPRequestHandler):
                 return
 
             try:
-                form = cgi.FieldStorage(
-                    fp=self.rfile,
-                    headers=self.headers,
-                    environ={"REQUEST_METHOD": "POST", "CONTENT_TYPE": content_type},
-                )
-                if "video" not in form:
-                    self._send_json({"error": "Missing 'video' file in form data"}, status=HTTPStatus.BAD_REQUEST)
+                filename, video_bytes = self._parse_multipart_video(content_type)
+                if not video_bytes:
+                    self._send_json({"error": "No file content uploaded"}, status=HTTPStatus.BAD_REQUEST)
                     return
-
-                field_item = form["video"]
-                filename = field_item.filename or "uploaded_video.mp4"
-                video_bytes = field_item.file.read()
 
                 temp_dir = Path("outputs/web_uploads").resolve()
                 temp_dir.mkdir(parents=True, exist_ok=True)
@@ -123,6 +114,38 @@ class AURADashboardHandler(SimpleHTTPRequestHandler):
             return
 
         self._send_json({"error": "Endpoint not found"}, status=HTTPStatus.NOT_FOUND)
+
+    def _parse_multipart_video(self, content_type: str) -> tuple[str, bytes]:
+        """Parse uploaded multipart form data without cgi module."""
+        content_length = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(content_length)
+
+        boundary = None
+        for part in content_type.split(";"):
+            if "boundary=" in part:
+                boundary = part.split("boundary=")[1].strip().strip('"').encode("ascii")
+                break
+
+        filename = "uploaded_video.mp4"
+        video_bytes = b""
+
+        if boundary and b"--" + boundary in body:
+            parts = body.split(b"--" + boundary)
+            for part in parts:
+                if b"filename=" in part:
+                    header_end = part.find(b"\r\n\r\n")
+                    if header_end != -1:
+                        header_text = part[:header_end].decode("utf-8", errors="ignore")
+                        for line in header_text.split("\r\n"):
+                            if "filename=" in line:
+                                filename = line.split("filename=")[1].strip().strip('"')
+                        video_bytes = part[header_end + 4 :].rstrip(b"\r\n--")
+                        break
+
+        if not video_bytes:
+            video_bytes = body
+
+        return filename, video_bytes
 
     def _send_json(self, data: dict[str, Any], status: HTTPStatus = HTTPStatus.OK) -> None:
         content = json.dumps(data).encode("utf-8")
