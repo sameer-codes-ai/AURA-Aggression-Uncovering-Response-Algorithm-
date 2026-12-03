@@ -55,7 +55,7 @@ def test_processing_creates_video_mae_clip(tmp_path: Path) -> None:
     summary = process_samples(config, iter_all_samples(config, ["real_life"]))
     assert (summary.written, summary.skipped, summary.failed) == (1, 0, 0)
     output = summary.results[0].output_path
-    assert [path.name for path in output.glob("*.jpg")] == [
+    assert sorted(path.name for path in output.glob("*.jpg")) == [
         "000001.jpg",
         "000002.jpg",
         "000003.jpg",
