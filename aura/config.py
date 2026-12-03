@@ -29,6 +29,7 @@ class SourceConfig:
     split: str
     categories: dict[str, str]
     default_label: str | None = None
+    labels_file: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,6 +142,10 @@ def _parse_source(
         split=str(value.get("split", "train")),
         categories=categories,
         default_label=default_label,
+        labels_file=(
+            _resolve_path(value["labels_file"], project_root)
+            if value.get("labels_file") is not None else None
+        ),
     )
 
 

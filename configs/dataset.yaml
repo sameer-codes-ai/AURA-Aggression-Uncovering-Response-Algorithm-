@@ -62,6 +62,5 @@ sources:
     type: shanghaitech_frames
     path: datasets/ShanghaiTech/dataset/mp
     split: train
-    # ShanghaiTech frame folders do not encode an event class. Change this after
-    # attaching the official annotations for anomaly-labelled training data.
-    default_label: Normal
+    # Provide a video_id,label CSV mapped to the unified taxonomy before processing.
+    labels_file: datasets/ShanghaiTech/video_labels.csv

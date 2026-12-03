@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import csv
 from dataclasses import dataclass
 import logging
 from pathlib import Path
@@ -99,8 +100,15 @@ def inspect_sources(config: DatasetConfig, names: list[str] | None = None) -> li
 
 def iter_all_samples(config: DatasetConfig, names: list[str] | None = None) -> Iterable[VideoSample]:
     """Yield samples from all selected configured sources."""
+    found = False
     for source in config.selected_sources(names):
+        if names is None and not source.path.is_dir():
+            LOGGER.warning("Skipping unavailable source %r at %s", source.name, source.path)
+            continue
+        found = True
         yield from iter_source_samples(config, source)
+    if not found:
+        raise DatasetLayoutError("None of the configured dataset roots are available.")
 
 
 def iter_source_samples(config: DatasetConfig, source: SourceConfig) -> Iterable[VideoSample]:
@@ -190,23 +198,40 @@ def _ucf_samples(config: DatasetConfig, source: SourceConfig) -> Iterable[VideoS
         )
 
 
-def _shanghaitech_samples(
-    _config: DatasetConfig, source: SourceConfig
-) -> Iterable[VideoSample]:
-    if not source.default_label:
+def _shanghaitech_samples(config: DatasetConfig, source: SourceConfig) -> Iterable[VideoSample]:
+    annotations: dict[str, str] = {}
+    if source.labels_file is not None:
+        if not source.labels_file.is_file():
+            raise DatasetLayoutError(f"ShanghaiTech labels CSV not found: {source.labels_file}")
+        with source.labels_file.open(encoding="utf-8-sig", newline="") as handle:
+            reader = csv.DictReader(handle)
+            if not {"video_id", "label"}.issubset(reader.fieldnames or []):
+                raise DatasetLayoutError("ShanghaiTech labels CSV requires video_id and label columns.")
+            for row in reader:
+                video_id = (row["video_id"] or "").strip()
+                label = (row["label"] or "").strip()
+                if not video_id or not label or video_id in annotations:
+                    raise DatasetLayoutError(f"Invalid or duplicate ShanghaiTech label on line {reader.line_num}.")
+                annotations[video_id] = config.canonical_label(label)
+    elif not source.default_label:
         raise DatasetLayoutError(
-            f"ShanghaiTech source {source.name!r} requires default_label or annotation support."
+            f"ShanghaiTech source {source.name!r} requires a labels_file."
         )
     for frames_dir in sorted(
         (item for item in source.path.rglob("frames") if item.is_dir()), key=_path_key
     ):
+        video_id = frames_dir.parent.name
+        label = annotations.get(video_id) if source.labels_file is not None else source.default_label
+        if label is None:
+            LOGGER.warning("Skipping ShanghaiTech video without an annotation: %s", video_id)
+            continue
         frames = _frames_from_directory(frames_dir)
         if frames:
             yield VideoSample(
                 source.name,
                 source.split,
-                source.default_label,
-                frames_dir.parent.name,
+                label,
+                video_id,
                 "frames",
                 frames_dir,
                 frames,
