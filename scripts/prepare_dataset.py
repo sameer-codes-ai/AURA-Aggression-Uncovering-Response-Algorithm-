@@ -17,6 +17,7 @@ from aura.config import ConfigurationError, DatasetConfig
 from aura.dataset import AURAVideoDataset, DatasetLoadError, create_dataloader
 from aura.dataset_sources import DatasetLayoutError, inspect_sources, iter_all_samples, organize_ucf_frames
 from aura.preprocessing import process_samples
+from aura.splits import MANIFEST_NAME, build_splits, write_splits
 
 LOGGER = logging.getLogger(__name__)
 
@@ -48,6 +49,13 @@ def build_parser() -> argparse.ArgumentParser:
     process_parser.add_argument("--workers", type=int, default=1, help="I/O worker threads (default: 1).")
     process_parser.add_argument("--overwrite", action="store_true", help="Replace existing processed clips.")
     process_parser.add_argument("--dry-run", action="store_true", help="List planned clips without writing files.")
+
+    split_parser = subparsers.add_parser("split", help="Partition processed clips by source video.")
+    split_parser.add_argument("--seed", type=int, default=42)
+    split_parser.add_argument("--val-fraction", type=float, default=0.15)
+    split_parser.add_argument("--test-fraction", type=float, default=0.15)
+    split_parser.add_argument("--dry-run", action="store_true")
+    split_parser.add_argument("--overwrite", action="store_true")
 
     verify_parser = subparsers.add_parser("verify-loader", help="Validate loading processed clips with AURAVideoDataset.")
     verify_parser.add_argument("--split", default="train", help="Dataset split to verify (default: train).")
@@ -96,9 +104,21 @@ def main(argv: list[str] | None = None) -> int:
                 for result in summary.results:
                     print(f"PLAN  {result.output_path}")
             return 1 if summary.failed else 0
+        if args.command == "split":
+            root = config.processed_dir
+            settings = dict(seed=args.seed, val_fraction=args.val_fraction,
+                            test_fraction=args.test_fraction)
+            if not args.dry_run and not args.overwrite and (root / MANIFEST_NAME).exists():
+                raise ValueError("Split manifest already exists. Use --overwrite to repartition.")
+            splits = build_splits(root, **settings)
+            for name, paths in splits.items():
+                print(f"{name}: {len(paths)} clips")
+            if not args.dry_run:
+                print(f"Saved split assignments to {write_splits(root, splits, **settings)}")
+            return 0
         if args.command == "verify-loader":
             return _verify_loader(config, args.split, args.batch_size)
-    except (ConfigurationError, DatasetLayoutError, ValueError) as error:
+    except (ConfigurationError, DatasetLayoutError, OSError, ValueError) as error:
         LOGGER.error("%s", error)
         return 2
     raise AssertionError(f"Unhandled command: {args.command}")

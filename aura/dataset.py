@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from aura.config import ConfigurationError, DatasetConfig
+from aura.splits import MANIFEST_NAME, read_split
 
 LOGGER = logging.getLogger(__name__)
 
@@ -68,7 +69,7 @@ class AURAVideoDataset(Dataset):
     def __init__(
         self,
         processed_dir: str | Path,
-        split: str = "train",
+        split: str | None = "train",
         *,
         labels: dict[str, int] | None = None,
         transform: Callable[[list[Image.Image]], Any] | None = None,
@@ -79,7 +80,7 @@ class AURAVideoDataset(Dataset):
 
         Args:
             processed_dir: Path to processed root directory or split directory.
-            split: Dataset split to load ('train', 'val', 'test').
+            split: Named split to load, or None for a standalone clip directory.
             labels: Optional label-to-id mapping. If None, derived from config or clips.
             transform: Optional callable taking a list of PIL Images and returning transformed data.
             image_processor: Optional Hugging Face VideoMAEImageProcessor instance.
@@ -87,7 +88,16 @@ class AURAVideoDataset(Dataset):
         """
         super().__init__()
         root = Path(processed_dir).resolve()
-        split_dir = root / split if (root / split).is_dir() else root
+        if split is not None and (not split or Path(split).name != split or split in {".", ".."}):
+            raise DatasetLoadError(f"Invalid split name: {split!r}")
+        manifest = split is not None and (root / MANIFEST_NAME).is_file()
+        metadata_paths = None
+        if manifest:
+            try:
+                metadata_paths = read_split(root, split)
+            except (OSError, ValueError) as error:
+                raise DatasetLoadError(str(error)) from error
+        split_dir = root if manifest or split is None or root.name == split else root / split
 
         if not split_dir.is_dir():
             raise DatasetLoadError(f"Processed directory split does not exist: {split_dir}")
@@ -103,12 +113,14 @@ class AURAVideoDataset(Dataset):
         elif config is not None:
             self.label_to_id = dict(config.labels)
         else:
-            self.label_to_id = self._discover_labels(split_dir)
+            self.label_to_id = self._discover_labels(split_dir, metadata_paths)
 
         self.id_to_label = {idx: label for label, idx in self.label_to_id.items()}
 
         # Discover all clip samples
-        self.samples = tuple(self._find_clips(split_dir))
+        self.samples = tuple(self._find_clips(split_dir, metadata_paths))
+        if metadata_paths is not None and len(self.samples) != len(metadata_paths):
+            raise DatasetLoadError(f"Split {split!r} contains missing or invalid clips in {root}.")
         if not self.samples:
             LOGGER.warning("No preprocessed clips found in: %s", split_dir)
 
@@ -149,9 +161,9 @@ class AURAVideoDataset(Dataset):
                 counts[sample.label_name] += 1
         return counts
 
-    def _discover_labels(self, root: Path) -> dict[str, int]:
+    def _discover_labels(self, root: Path, metadata_paths: Sequence[Path] | None) -> dict[str, int]:
         labels: set[str] = set()
-        for metadata_file in root.rglob("metadata.json"):
+        for metadata_file in metadata_paths if metadata_paths is not None else root.rglob("metadata.json"):
             try:
                 data = json.loads(metadata_file.read_text(encoding="utf-8"))
                 if "label" in data and isinstance(data["label"], str):
@@ -167,10 +179,12 @@ class AURAVideoDataset(Dataset):
             }
         return {label: idx for idx, label in enumerate(sorted(labels))}
 
-    def _find_clips(self, root: Path) -> list[ClipSample]:
+    def _find_clips(self, root: Path, metadata_paths: Sequence[Path] | None) -> list[ClipSample]:
         clips: list[ClipSample] = []
-        for metadata_file in sorted(root.rglob("metadata.json")):
+        for metadata_file in metadata_paths if metadata_paths is not None else sorted(root.rglob("metadata.json")):
             clip_dir = metadata_file.parent
+            if clip_dir.name.startswith("."):
+                continue
             try:
                 data = json.loads(metadata_file.read_text(encoding="utf-8"))
                 label_name = data.get("label")
