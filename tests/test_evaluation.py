@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from aura.evaluation import EvaluationMetrics, compute_metrics, save_evaluation_report
 
 
@@ -37,3 +39,15 @@ def test_save_evaluation_report(tmp_path: Path) -> None:
     assert saved["metrics_json"].is_file()
     assert (tmp_path / "metrics.json").is_file()
     assert (tmp_path / "classification_report.txt").is_file()
+
+
+def test_eval_preserves_labels_and_scores_on_partial_taxonomy() -> None:
+    metrics = compute_metrics(
+        [2, 3], [2, 2],
+        [[0.05, 0.05, 0.80, 0.10], [0.05, 0.05, 0.60, 0.30]],
+        ["A", "B", "C", "D"],
+    )
+    assert metrics.confusion_labels == ["A", "B", "C", "D"]
+    assert metrics.confusion_matrix[3][2] == 1
+    assert metrics.roc_auc_per_class == {"C": 1.0, "D": 1.0}
+    assert metrics.f1_macro == pytest.approx(sum(metrics.f1_per_class.values()) / 4)

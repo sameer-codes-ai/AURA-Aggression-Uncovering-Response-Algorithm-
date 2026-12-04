@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 from pathlib import Path
 import sys
@@ -15,6 +16,7 @@ from aura.config import ConfigurationError, DatasetConfig
 from aura.dataset import AURAVideoDataset, DatasetLoadError, create_dataloader
 from aura.evaluation import Evaluator, save_evaluation_report
 from aura.model import AURAVideoMAEClassifier, ModelError
+from aura.splits import split_fingerprint
 from aura.training import CheckpointManager
 
 LOGGER = logging.getLogger(__name__)
@@ -104,7 +106,12 @@ def main(argv: list[str] | None = None) -> int:
 
         LOGGER.info("Loading checkpoint: %s", args.checkpoint)
         checkpoint_manager = CheckpointManager(args.checkpoint.parent)
-        checkpoint_manager.load_checkpoint(args.checkpoint, model, device=device_str)
+        checkpoint = checkpoint_manager.load_checkpoint(args.checkpoint, model, device="cpu")
+        fingerprint = split_fingerprint(dataset_config.processed_dir)
+        training_data = (checkpoint.get("config") or {}).get("trainer") or {}
+        matched_split = fingerprint is not None and fingerprint == training_data.get("dataset_fingerprint")
+        if args.split != "train" and not matched_split:
+            LOGGER.warning("Checkpoint split provenance is missing or differs. Treat metrics as exploratory.")
 
         LOGGER.info("Evaluating model performance on %d samples...", len(dataset))
         target_names = [dataset.id_to_label[i] for i in sorted(dataset.id_to_label.keys())]
@@ -116,8 +123,18 @@ def main(argv: list[str] | None = None) -> int:
         )
 
         metrics = evaluator.evaluate()
+        metrics.split = args.split
+        metrics.checkpoint = str(args.checkpoint)
+        metrics.checkpoint_split_match = matched_split
 
         saved_files = save_evaluation_report(metrics, args.output_dir, target_names=target_names)
+        (args.output_dir / "predictions.json").write_text(
+            json.dumps({"split": args.split, "checkpoint": str(args.checkpoint),
+                        "checkpoint_split_match": matched_split,
+                        "target_names": target_names, "y_true": evaluator.targets,
+                        "y_probs": evaluator.probabilities}) + "\n",
+            encoding="utf-8",
+        )
 
         print("\n================ EVALUATION SUMMARY ================")
         print(f"Split:               {args.split}")
@@ -134,7 +151,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Saved artifacts to: {args.output_dir}")
         return 0
 
-    except (ConfigurationError, ModelError, FileNotFoundError, ValueError) as error:
+    except (ConfigurationError, ModelError, OSError, RuntimeError, ValueError) as error:
         LOGGER.error("%s", error)
         return 2
 

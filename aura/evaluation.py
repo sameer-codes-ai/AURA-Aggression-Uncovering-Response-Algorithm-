@@ -62,6 +62,11 @@ class EvaluationMetrics:
     roc_auc_macro: float | None = None
     total_samples: int = 0
     duration_seconds: float = 0.0
+    confusion_labels: list[str] = field(default_factory=list)
+    roc_auc_per_class: dict[str, float] = field(default_factory=dict)
+    split: str | None = None
+    checkpoint: str | None = None
+    checkpoint_split_match: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert metrics to a JSON-serializable dictionary."""
@@ -74,9 +79,14 @@ class EvaluationMetrics:
             "recall_per_class": self.recall_per_class,
             "f1_per_class": self.f1_per_class,
             "confusion_matrix": self.confusion_matrix,
+            "confusion_labels": self.confusion_labels,
             "roc_auc_macro": self.roc_auc_macro,
+            "roc_auc_per_class": self.roc_auc_per_class,
             "total_samples": self.total_samples,
             "duration_seconds": self.duration_seconds,
+            "split": self.split,
+            "checkpoint": self.checkpoint,
+            "checkpoint_split_match": self.checkpoint_split_match,
         }
 
 
@@ -100,30 +110,24 @@ def compute_metrics(
         )
 
     if not _SKLEARN_AVAILABLE:
-        correct = sum(t == p for t, p in zip(y_true, y_pred))
-        acc = correct / total_samples
-        return EvaluationMetrics(
-            accuracy=acc,
-            precision_macro=acc,
-            recall_macro=acc,
-            f1_macro=acc,
-            classification_report_text=f"Accuracy: {acc:.4f} (scikit-learn not available)",
-            total_samples=total_samples,
-            duration_seconds=duration_seconds,
-        )
+        raise RuntimeError("scikit-learn is required to compute classification metrics.")
 
     y_t = list(y_true)
     y_p = list(y_pred)
 
-    unique_labels = sorted(list(set(y_t) | set(y_p)))
+    observed = set(y_t) | set(y_p)
+    unique_labels = sorted(observed)
     if target_names is None:
         names = [f"Class_{lbl}" for lbl in unique_labels]
     else:
-        names = [target_names[lbl] if lbl < len(target_names) else f"Class_{lbl}" for lbl in unique_labels]
+        unique_labels = list(range(len(target_names)))
+        if not observed.issubset(unique_labels):
+            raise ValueError("A target or prediction is outside the configured class indices.")
+        names = list(target_names)
 
     acc = float(accuracy_score(y_t, y_p))
     prec_macro, rec_macro, f1_macro, _ = precision_recall_fscore_support(
-        y_t, y_p, average="macro", zero_division=0
+        y_t, y_p, labels=unique_labels, average="macro", zero_division=0
     )
     prec_per_class, rec_per_class, f1_per_class, _ = precision_recall_fscore_support(
         y_t, y_p, average=None, labels=unique_labels, zero_division=0
@@ -134,17 +138,17 @@ def compute_metrics(
         y_t, y_p, labels=unique_labels, target_names=names, zero_division=0
     )
 
-    roc_auc: float | None = None
-    if y_probs is not None and len(unique_labels) > 1 and _NUMPY_AVAILABLE:
-        try:
-            probs_arr = np.array(y_probs)
-            if probs_arr.ndim == 2 and probs_arr.shape[1] > 1:
-                if probs_arr.shape[1] == 2:
-                    roc_auc = float(roc_auc_score(y_t, probs_arr[:, 1]))
-                else:
-                    roc_auc = float(roc_auc_score(y_t, probs_arr, multi_class="ovr", average="macro"))
-        except Exception as err:
-            LOGGER.debug("ROC-AUC computation skipped: %s", err)
+    class_auc: dict[str, float] = {}
+    if y_probs is not None and _NUMPY_AVAILABLE:
+        probs_arr = np.asarray(y_probs)
+        if (probs_arr.ndim != 2 or len(probs_arr) != total_samples
+                or any(not 0 <= label < probs_arr.shape[1] for label in unique_labels)
+                or not np.isfinite(probs_arr).all()):
+            raise ValueError("Probability rows must match samples and class indices.")
+        for label, name in zip(unique_labels, names):
+            positive = np.asarray(y_t) == label
+            if positive.any() and not positive.all():
+                class_auc[name] = float(roc_auc_score(positive, probs_arr[:, label]))
 
     p_dict = {name: float(p) for name, p in zip(names, prec_per_class)}
     r_dict = {name: float(r) for name, r in zip(names, rec_per_class)}
@@ -159,8 +163,10 @@ def compute_metrics(
         recall_per_class=r_dict,
         f1_per_class=f1_dict,
         confusion_matrix=cm,
+        confusion_labels=names,
         classification_report_text=report_str,
-        roc_auc_macro=roc_auc,
+        roc_auc_macro=sum(class_auc.values()) / len(class_auc) if class_auc else None,
+        roc_auc_per_class=class_auc,
         total_samples=total_samples,
         duration_seconds=duration_seconds,
     )
@@ -195,9 +201,8 @@ def save_evaluation_report(
             im = ax.imshow(cm_arr, interpolation="nearest", cmap=plt.cm.Blues)
             ax.figure.colorbar(im, ax=ax)
 
-            if target_names and len(target_names) == len(metrics.confusion_matrix):
-                labels = list(target_names)
-            else:
+            labels = metrics.confusion_labels or list(target_names or ())
+            if len(labels) != len(metrics.confusion_matrix):
                 labels = [str(i) for i in range(len(metrics.confusion_matrix))]
 
             ax.set(
@@ -247,6 +252,8 @@ class Evaluator:
         self.dataloader = dataloader
         self.device = torch.device(device) if _TORCH_AVAILABLE else "cpu"
         self.target_names = target_names
+        self.targets: list[int] = []
+        self.probabilities: list[list[float]] = []
 
     def evaluate(self) -> EvaluationMetrics:
         """Run evaluation loop and compute complete metrics."""
@@ -258,6 +265,8 @@ class Evaluator:
 
         if hasattr(self.model, "eval"):
             self.model.eval()
+        if hasattr(self.model, "to"):
+            self.model.to(self.device)
 
         if _TORCH_AVAILABLE:
             import torch.nn.functional as F
@@ -284,6 +293,8 @@ class Evaluator:
                     y_probs.extend(probs.cpu().tolist())
 
         duration = time.time() - start_time
+        self.targets = y_true
+        self.probabilities = y_probs
         return compute_metrics(
             y_true, y_pred, y_probs=y_probs, target_names=self.target_names, duration_seconds=duration
         )
