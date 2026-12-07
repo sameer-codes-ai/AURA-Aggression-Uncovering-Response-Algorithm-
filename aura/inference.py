@@ -12,9 +12,9 @@ from typing import Any, Sequence
 from PIL import Image
 
 from aura.config import DatasetConfig
-from aura.dataset import AURAVideoDataset
-from aura.model import AURAVideoMAEClassifier, ModelError
-from aura.training import CheckpointManager
+from aura.dataset import IMAGENET_MEAN, IMAGENET_STD
+from aura.preprocessing import uniform_indices
+from aura.state import InferenceState, InferenceStateMachine
 
 LOGGER = logging.getLogger(__name__)
 
@@ -62,14 +62,18 @@ class InferenceEngine:
         model: Any,
         config: DatasetConfig | None = None,
         device: str = "cpu",
-        clip_length: int = 16,
-        image_size: int = 224,
+        clip_length: int | None = None,
+        image_size: int | None = None,
     ) -> None:
         self.model = model
         self.config = config
         self.device = torch.device(device) if _TORCH_AVAILABLE else "cpu"
-        self.clip_length = clip_length
-        self.image_size = image_size
+        self.clip_length = clip_length if clip_length is not None else (config.clip_length if config else 16)
+        self.image_size = image_size if image_size is not None else (config.image_size if config else 224)
+        if self.clip_length < 1 or self.image_size < 1:
+            raise ValueError("Clip length and image size must be positive.")
+        self.last_prediction: PredictionResult | None = None
+        self.state_machine = InferenceStateMachine(clip_length=self.clip_length)
 
         if hasattr(self.model, "eval"):
             self.model.eval()
@@ -82,67 +86,74 @@ class InferenceEngine:
         else:
             self.id2label = {}
 
-    def predict_clip(self, frames: Sequence[Image.Image | np.ndarray]) -> PredictionResult:
-        """Run model inference on a 16-frame clip sequence."""
+    @property
+    def state(self) -> InferenceState:
+        """Return the current lifecycle state of the inference engine."""
+        return self.state_machine.current_state
+
+    def get_state_snapshot(self) -> dict[str, Any]:
+        """Return a structured state snapshot for DX, AX, and UI telemetry."""
+        return self.state_machine.get_snapshot()
+
+    def prepare_clip(self, frames: Sequence[Image.Image | np.ndarray]) -> Any:
+        """Sample frames and return a normalized (B, T, C, H, W) tensor on the model device."""
         if len(frames) == 0:
             raise ValueError("Frames list cannot be empty.")
-
-        # Convert all frames to PIL RGB Images
+        if not _TORCH_AVAILABLE or not _NUMPY_AVAILABLE:
+            raise RuntimeError("PyTorch and NumPy are required for clip inference.")
         pil_images: list[Image.Image] = []
-        for frame in frames:
-            if _NUMPY_AVAILABLE and isinstance(frame, np.ndarray):
+        for index in uniform_indices(len(frames), self.clip_length):
+            frame = frames[index]
+            if isinstance(frame, np.ndarray):
                 if frame.ndim == 3 and frame.shape[2] == 3:
-                    # Expect BGR from OpenCV, convert to RGB
-                    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB) if _OPENCV_AVAILABLE else frame
-                    pil_images.append(Image.fromarray(rgb))
+                    pil_images.append(Image.fromarray(frame[:, :, ::-1]))
                 else:
-                    pil_images.append(Image.fromarray(frame))
+                    pil_images.append(Image.fromarray(frame).convert("RGB"))
             elif isinstance(frame, Image.Image):
                 pil_images.append(frame.convert("RGB"))
             else:
                 raise TypeError(f"Unsupported frame type: {type(frame)}")
 
-        # Uniformly sample clip_length frames if needed
-        if len(pil_images) != self.clip_length:
-            indices = np.linspace(0, len(pil_images) - 1, num=self.clip_length, dtype=np.int64) if _NUMPY_AVAILABLE else list(range(min(len(pil_images), self.clip_length)))
-            pil_images = [pil_images[idx] for idx in indices]
-
-        # Process frames into tensor
         if hasattr(self.model, "_default_tensor_transform"):
             pixel_values = self.model._default_tensor_transform(pil_images)
         else:
-            # Fallback tensor creation
-            frames_arr = [np.array(img.resize((self.image_size, self.image_size)), dtype=np.float32) / 255.0 for img in pil_images] if _NUMPY_AVAILABLE else []
-            stacked = np.stack(frames_arr, axis=0) if _NUMPY_AVAILABLE else None
-            mean = np.array([0.485, 0.456, 0.406], dtype=np.float32) if _NUMPY_AVAILABLE else None
-            std = np.array([0.229, 0.224, 0.225], dtype=np.float32) if _NUMPY_AVAILABLE else None
-            norm = (stacked - mean) / std if _NUMPY_AVAILABLE else stacked
-            trans = np.transpose(norm, (0, 3, 1, 2)) if _NUMPY_AVAILABLE else norm
-            pixel_values = torch.from_numpy(trans).float() if _TORCH_AVAILABLE and _NUMPY_AVAILABLE else trans
+            size = (self.image_size, self.image_size)
+            arrays = [np.asarray(img.resize(size, Image.Resampling.BILINEAR), dtype=np.float32)
+                      for img in pil_images]
+            normalized = (np.stack(arrays) / 255.0 - IMAGENET_MEAN) / IMAGENET_STD
+            pixel_values = torch.from_numpy(normalized.transpose(0, 3, 1, 2))
+        if not isinstance(pixel_values, torch.Tensor):
+            raise TypeError("Clip transform must return a PyTorch tensor.")
+        if pixel_values.ndim == 4:
+            pixel_values = pixel_values.unsqueeze(0)
+        return pixel_values.to(self.device)
 
-        if _TORCH_AVAILABLE and isinstance(pixel_values, torch.Tensor):
-            if pixel_values.ndim == 4:
-                pixel_values = pixel_values.unsqueeze(0)  # Shape: (1, T, C, H, W)
-            pixel_values = pixel_values.to(self.device)
-
-            with torch.no_grad():
-                outputs = self.model(pixel_values=pixel_values)
-                logits = outputs["logits"]
-                probs = F.softmax(logits, dim=-1)[0]
-                conf, pred_id = torch.max(probs, dim=-1)
-                class_id = int(pred_id.item())
-                confidence = float(conf.item())
-                probs_list = probs.cpu().tolist()
-
-            class_name = self.id2label.get(class_id, f"Class_{class_id}")
-            prob_dict = {
-                self.id2label.get(idx, f"Class_{idx}"): float(p)
-                for idx, p in enumerate(probs_list)
-            }
-            return PredictionResult(class_id, class_name, confidence, prob_dict)
-
-        # Mock result if torch is unavailable
-        return PredictionResult(0, "Normal", 1.0, {"Normal": 1.0})
+    def predict_clip(self, frames: Sequence[Image.Image | np.ndarray]) -> PredictionResult:
+        """Run a model forward pass on a uniformly sampled clip."""
+        start = time.perf_counter()
+        pixel_values = self.prepare_clip(frames)
+        if self.state == InferenceState.ERROR:
+            self.state_machine.update_buffer_count(0)
+        self.state_machine.update_buffer_count(self.clip_length)
+        self.state_machine.start_inference()
+        try:
+            with torch.inference_mode():
+                probs = F.softmax(self.model(pixel_values=pixel_values)["logits"], dim=-1)[0]
+                confidence, predicted = probs.max(dim=-1)
+                class_id = int(predicted.item())
+                probabilities = {
+                    self.id2label.get(i, f"Class_{i}"): value for i, value in enumerate(probs.tolist())
+                }
+                result = PredictionResult(
+                    class_id, self.id2label.get(class_id, f"Class_{class_id}"),
+                    float(confidence.item()), probabilities,
+                )
+        except Exception as error:
+            self.state_machine.fail(str(error))
+            raise
+        self.last_prediction = result
+        self.state_machine.finish_inference(latency=time.perf_counter() - start)
+        return result
 
     def process_video(
         self,
@@ -153,10 +164,16 @@ class InferenceEngine:
         """Process a video file with a sliding window, drawing annotations and FPS."""
         if not _OPENCV_AVAILABLE:
             raise RuntimeError("opencv-python is required for video file processing.")
+        if stride < 1:
+            raise ValueError("Video stride must be at least one.")
 
         vpath = Path(video_path).resolve()
         if not vpath.is_file():
             raise FileNotFoundError(f"Video file does not exist: {vpath}")
+        out_file = Path(output_path).resolve() if output_path is not None else None
+        if out_file == vpath:
+            raise ValueError("Annotated output must differ from the input video.")
+        self.last_prediction = None
 
         cap = cv2.VideoCapture(str(vpath))
         if not cap.isOpened():
@@ -167,18 +184,18 @@ class InferenceEngine:
         fps_video = cap.get(cv2.CAP_PROP_FPS) or 30.0
 
         writer = None
-        out_file = None
-        if output_path is not None:
-            out_file = Path(output_path).resolve()
-            out_file.parent.mkdir(parents=True, exist_ok=True)
-            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-            writer = cv2.VideoWriter(str(out_file), fourcc, fps_video, (width, height))
+        try:
+            if out_file is not None:
+                writer = _open_video_writer(out_file, fps_video, (width, height))
+        except Exception:
+            cap.release()
+            raise
 
         buffer: deque[np.ndarray] = deque(maxlen=self.clip_length)
         frame_idx = 0
-        current_pred = PredictionResult(0, "Initializing...", 0.0, {})
+        current_pred = PredictionResult(0, f"Buffering (0/{self.clip_length})", 0.0, {})
 
-        t_start = time.time()
+        t_start = time.perf_counter()
         processed_count = 0
 
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
@@ -196,32 +213,44 @@ class InferenceEngine:
 
                 buffer.append(frame.copy())
                 frame_idx += 1
+                self.state_machine.update_buffer_count(len(buffer))
 
                 if len(buffer) == self.clip_length and (frame_idx % stride == 0 or frame_idx == self.clip_length):
-                    t0 = time.time()
                     current_pred = self.predict_clip(list(buffer))
-                    t1 = time.time()
-                    fps_calc = 1.0 / max(1e-5, (t1 - t0))
                 else:
-                    fps_calc = processed_count / max(1e-5, (time.time() - t_start))
-
+                    if len(buffer) < self.clip_length:
+                        current_pred = PredictionResult(0, f"Buffering ({len(buffer)}/{self.clip_length})", 0.0, {})
+                fps_calc = (processed_count + 1) / max(1e-5, time.perf_counter() - t_start)
                 annotated = self._draw_annotation(frame, current_pred, fps_calc)
                 processed_count += 1
 
-                if writer is not None:
+                if writer is not None and len(buffer) == self.clip_length:
+                    if frame_idx == self.clip_length:
+                        for pending in list(buffer)[:-1]:
+                            writer.write(self._draw_annotation(pending, current_pred, fps_calc))
                     writer.write(annotated)
 
                 if pbar is not None:
                     pbar.update(1)
                     pbar.set_postfix(pred=current_pred.class_name, conf=f"{current_pred.confidence * 100:.1f}%")
 
+            if not buffer:
+                raise RuntimeError(f"Video has no readable frames: {vpath}")
+            if len(buffer) < self.clip_length:
+                current_pred = self.predict_clip(list(buffer))
+                if writer is not None:
+                    fps_calc = processed_count / max(1e-5, time.perf_counter() - t_start)
+                    for pending in buffer:
+                        writer.write(self._draw_annotation(pending, current_pred, fps_calc))
         finally:
             if pbar is not None:
                 pbar.close()
             cap.release()
             if writer is not None:
                 writer.release()
+            self.state_machine.stop()
 
+        self.last_prediction = current_pred
         LOGGER.info("Processed %d frames from video: %s", processed_count, vpath)
         return out_file
 
@@ -234,6 +263,8 @@ class InferenceEngine:
         """Run real-time video aggression inference on a live webcam feed."""
         if not _OPENCV_AVAILABLE:
             raise RuntimeError("opencv-python is required for webcam processing.")
+        if stride < 1:
+            raise ValueError("Webcam stride must be at least one.")
 
         cap = cv2.VideoCapture(camera_index)
         if not cap.isOpened():
@@ -244,15 +275,17 @@ class InferenceEngine:
         fps_cam = cap.get(cv2.CAP_PROP_FPS) or 30.0
 
         writer = None
-        if output_path is not None:
-            out_file = Path(output_path).resolve()
-            out_file.parent.mkdir(parents=True, exist_ok=True)
-            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-            writer = cv2.VideoWriter(str(out_file), fourcc, fps_cam, (width, height))
+        try:
+            if output_path is not None:
+                writer = _open_video_writer(Path(output_path).resolve(), fps_cam, (width, height))
+        except Exception:
+            cap.release()
+            raise
 
         buffer: deque[np.ndarray] = deque(maxlen=self.clip_length)
         frame_idx = 0
-        current_pred = PredictionResult(0, "Initializing...", 0.0, {})
+        start = time.perf_counter()
+        current_pred = PredictionResult(0, f"Buffering (0/{self.clip_length})", 0.0, {})
 
         print(f"Started webcam stream on camera {camera_index}. Press 'q' to quit.")
         try:
@@ -263,12 +296,13 @@ class InferenceEngine:
 
                 buffer.append(frame.copy())
                 frame_idx += 1
+                self.state_machine.update_buffer_count(len(buffer))
 
-                t0 = time.time()
-                if len(buffer) == self.clip_length and frame_idx % stride == 0:
+                if len(buffer) == self.clip_length and (frame_idx == self.clip_length or frame_idx % stride == 0):
                     current_pred = self.predict_clip(list(buffer))
-                t1 = time.time()
-                fps = 1.0 / max(1e-5, (t1 - t0))
+                elif len(buffer) < self.clip_length:
+                    current_pred = PredictionResult(0, f"Buffering ({len(buffer)}/{self.clip_length})", 0.0, {})
+                fps = frame_idx / max(1e-5, time.perf_counter() - start)
 
                 annotated = self._draw_annotation(frame, current_pred, fps)
 
@@ -283,15 +317,22 @@ class InferenceEngine:
             if writer is not None:
                 writer.release()
             cv2.destroyAllWindows()
+            self.state_machine.stop()
 
     def _draw_annotation(self, frame: np.ndarray, pred: PredictionResult, fps: float) -> np.ndarray:
         """Overlay prediction label, confidence, and FPS text onto an OpenCV BGR frame."""
         canvas = frame.copy()
         h, w, _ = canvas.shape
 
-        # Select color based on threat level
-        is_normal = pred.class_name.lower() in {"normal", "nonviolence", "nonviolent"}
-        color = (0, 220, 0) if is_normal else (0, 0, 220)  # Green for normal, Red for anomaly/violence
+        # Select color based on threat level and state
+        name_lower = pred.class_name.lower()
+        if "buffering" in name_lower or "initializing" in name_lower:
+            color = (255, 180, 0)  # Amber for buffering / priming state
+            text_label = f"AURA: {pred.class_name.upper()}"
+        else:
+            is_normal = name_lower in {"normal", "nonviolence", "nonviolent"}
+            color = (0, 220, 0) if is_normal else (0, 0, 220)  # Green for normal, Red for anomaly/violence
+            text_label = f"AURA: {pred.class_name.upper()} ({pred.confidence * 100:.1f}%)"
 
         # Draw semi-transparent header overlay
         overlay = canvas.copy()
@@ -299,7 +340,6 @@ class InferenceEngine:
         cv2.addWeighted(overlay, 0.6, canvas, 0.4, 0, canvas)
 
         # Draw Label and Confidence
-        text_label = f"AURA: {pred.class_name.upper()} ({pred.confidence * 100:.1f}%)"
         cv2.putText(canvas, text_label, (15, 38), cv2.FONT_HERSHEY_SIMPLEX, 0.85, color, 2, cv2.LINE_AA)
 
         # Draw FPS counter
@@ -307,3 +347,12 @@ class InferenceEngine:
         cv2.putText(canvas, text_fps, (w - 140, 38), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2, cv2.LINE_AA)
 
         return canvas
+
+
+def _open_video_writer(path: Path, fps: float, size: tuple[int, int]) -> Any:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, size)
+    if not writer.isOpened():
+        writer.release()
+        raise RuntimeError(f"Could not open annotated video output: {path}")
+    return writer

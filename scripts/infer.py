@@ -109,6 +109,9 @@ def main(argv: list[str] | None = None) -> int:
         if source_path.is_file():
             LOGGER.info("Processing video file: %s", source_path)
             out = engine.process_video(source_path, output_path=args.output, stride=args.stride)
+            if engine.last_prediction is not None:
+                prediction = engine.last_prediction
+                print(f"Final window: {prediction.class_name} ({prediction.confidence:.1%})")
             if out:
                 print(f"Saved annotated video to: {out}")
             return 0
@@ -123,7 +126,15 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
 
             from PIL import Image
-            images = [Image.open(p).convert("RGB") for p in frame_files]
+            import numpy as np
+
+            if len(frame_files) > engine.clip_length:
+                indices = np.linspace(0, len(frame_files) - 1, num=engine.clip_length, dtype=np.int64)
+                selected_files = [frame_files[idx] for idx in indices]
+            else:
+                selected_files = frame_files
+
+            images = [Image.open(p).convert("RGB") for p in selected_files]
             pred = engine.predict_clip(images)
 
             print("\n--- Folder Prediction Summary ---")
