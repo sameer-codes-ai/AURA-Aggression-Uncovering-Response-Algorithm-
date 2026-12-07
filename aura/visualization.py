@@ -9,6 +9,8 @@ from typing import Any, Sequence
 
 from PIL import Image
 
+from aura.preprocessing import uniform_indices
+
 LOGGER = logging.getLogger(__name__)
 
 try:
@@ -63,24 +65,30 @@ class AttentionVisualizer:
             self.model.eval()
 
     def _register_hooks(self) -> list[Any]:
-        """Register forward hook on the final VideoMAE encoder attention layer."""
-        hooks = []
-        if not _TORCH_AVAILABLE or self.model is None:
-            return hooks
+        """Capture final-layer mean attention received by each tubelet."""
+        try:
+            classifier = self.model.model.model
+            final_layer = classifier.videomae.encoder.layer[-1].attention.attention
+        except AttributeError as error:
+            raise ValueError("Attention visualization requires a VideoMAE inference engine.") from error
 
-        inner_model = getattr(self.model, "model", self.model)
-        if hasattr(inner_model, "videomae") and hasattr(inner_model.videomae, "encoder"):
-            final_layer = inner_model.videomae.encoder.layer[-1].attention.attention
+        def hook(module: Any, inputs: Any) -> None:
+            tokens = inputs[0]
+            query, key = module.query(tokens), module.key(tokens)
+            # Older VideoMAE versions store the query bias outside the projection.
+            if module.query.bias is None and getattr(module, "q_bias", None) is not None:
+                query = query + module.q_bias
+            heads = module.num_attention_heads
+            depth = module.attention_head_size
+            query = query.reshape(1, -1, heads, depth).transpose(1, 2).float()
+            key = key.reshape(1, -1, heads, depth).transpose(1, 2).float()
+            received = torch.zeros(key.shape[-2], device=key.device)
+            for chunk in query.split(196, dim=-2):
+                scores = (chunk @ key.transpose(-1, -2)) * depth ** -0.5
+                received += scores.softmax(dim=-1).sum(dim=(0, 1, 2))
+            self.attention_weights = (received / (query.shape[-2] * heads)).cpu().numpy()
 
-            def hook(module: Any, input: Any, output: Any) -> None:
-                # Capture self-attention weights output
-                if isinstance(output, tuple) and len(output) > 1:
-                    self.attention_weights = output[1].detach().cpu()
-                elif isinstance(output, torch.Tensor):
-                    self.attention_weights = output.detach().cpu()
-
-            hooks.append(final_layer.register_forward_hook(hook))
-        return hooks
+        return [final_layer.register_forward_pre_hook(hook)]
 
     def generate_attention_clip(
         self,
@@ -88,18 +96,30 @@ class AttentionVisualizer:
         output_path: str | Path | None = None,
     ) -> list[np.ndarray]:
         """Generate video frame sequence with overlaid VideoMAE self-attention heatmaps."""
-        if not _NUMPY_AVAILABLE or not _OPENCV_AVAILABLE:
-            LOGGER.warning("NumPy or OpenCV missing; heatmap generation skipped.")
-            return []
+        if not (_NUMPY_AVAILABLE and _OPENCV_AVAILABLE and _TORCH_AVAILABLE):
+            raise RuntimeError("NumPy, PyTorch and OpenCV are required for attention visualization.")
+        if not frames:
+            raise ValueError("Attention visualization requires at least one readable frame.")
+        frames = [frames[index] for index in uniform_indices(len(frames), self.model.clip_length)]
 
+        self.attention_weights = None
         hooks = self._register_hooks()
         try:
-            if hasattr(self.model, "predict_clip"):
-                _ = self.model.predict_clip(frames)
+            self.model.predict_clip(frames)
         finally:
             for hook in hooks:
                 hook.remove()
 
+        config = self.model.model.model.config
+        tubelet = config.tubelet_size
+        patch = config.patch_size
+        patch_h, patch_w = (patch, patch) if isinstance(patch, int) else patch
+        grid = (len(frames) // tubelet, self.model.image_size // patch_h, self.model.image_size // patch_w)
+        if self.attention_weights is None or self.attention_weights.size != np.prod(grid):
+            raise ValueError("VideoMAE attention did not match the configured tubelet grid.")
+        masks = self.attention_weights.reshape(grid)
+        span = float(masks.max() - masks.min())
+        masks = (masks - masks.min()) / span if span > 0 else np.zeros_like(masks)
         annotated_frames: list[np.ndarray] = []
         frames_iter = (
             tqdm(enumerate(frames), total=len(frames), desc="Rendering Attention Heatmaps", unit="frame")
@@ -115,14 +135,8 @@ class AttentionVisualizer:
 
             h, w, _ = img_arr.shape
 
-            # Create synthetic/extracted attention mask
-            if self.attention_weights is not None and isinstance(self.attention_weights, torch.Tensor):
-                attn = self.attention_weights[0].mean(dim=0).numpy()
-                mask = cv2.resize(attn[:196].reshape((14, 14)), (w, h)) if attn.size >= 196 else np.ones((h, w), dtype=np.float32)
-            else:
-                mask = np.ones((h, w), dtype=np.float32) * 0.5
-
-            mask_norm = cv2.normalize(mask, None, 0, 255, cv2.NORM_MINMAX, dtype=cv2.CV_8U)
+            mask = cv2.resize(masks[idx // tubelet], (w, h))
+            mask_norm = (mask.clip(0, 1) * 255).astype(np.uint8)
             heatmap = cv2.applyColorMap(mask_norm, cv2.COLORMAP_JET)
 
             blended = cv2.addWeighted(img_arr, 0.65, heatmap, 0.35, 0)
@@ -134,9 +148,15 @@ class AttentionVisualizer:
             out_file.parent.mkdir(parents=True, exist_ok=True)
             fourcc = cv2.VideoWriter_fourcc(*"mp4v")
             writer = cv2.VideoWriter(str(out_file), fourcc, 10.0, (annotated_frames[0].shape[1], annotated_frames[0].shape[0]))
-            for f in annotated_frames:
-                writer.write(f)
-            writer.release()
+            try:
+                if not writer.isOpened():
+                    raise RuntimeError(f"Could not open attention video output: {out_file}")
+                for f in annotated_frames:
+                    if f.shape != annotated_frames[0].shape:
+                        f = cv2.resize(f, (annotated_frames[0].shape[1], annotated_frames[0].shape[0]))
+                    writer.write(f)
+            finally:
+                writer.release()
             LOGGER.info("Saved attention heatmap clip to: %s", out_file)
 
         return annotated_frames
@@ -224,7 +244,9 @@ def plot_roc_pr_curves(
 
     y_t = np.array(y_true)
     y_p = np.array(y_probs)
-    num_classes = y_p.shape[1] if y_p.ndim == 2 else 2
+    if y_p.ndim != 2 or len(y_t) != len(y_p) or y_p.shape[1] < 2:
+        raise ValueError("ROC/PR data must contain one row of class probabilities per sample.")
+    num_classes = y_p.shape[1]
 
     if target_names is None:
         names = [f"Class {i}" for i in range(num_classes)]
@@ -239,7 +261,7 @@ def plot_roc_pr_curves(
     # ROC Curves Plot
     fig_roc, ax_roc = plt.subplots(figsize=(8, 6), dpi=300)
     for i in range(num_classes):
-        if i < y_t_bin.shape[1]:
+        if i < y_t_bin.shape[1] and y_t_bin[:, i].any() and not y_t_bin[:, i].all():
             fpr, tpr, _ = roc_curve(y_t_bin[:, i], y_p[:, i])
             roc_auc = auc(fpr, tpr)
             label_text = f"{names[i]} (AUC = {roc_auc:.3f})" if i < len(names) else f"Class {i} (AUC = {roc_auc:.3f})"
@@ -262,7 +284,7 @@ def plot_roc_pr_curves(
     # PR Curves Plot
     fig_pr, ax_pr = plt.subplots(figsize=(8, 6), dpi=300)
     for i in range(num_classes):
-        if i < y_t_bin.shape[1]:
+        if i < y_t_bin.shape[1] and y_t_bin[:, i].any() and not y_t_bin[:, i].all():
             precision, recall, _ = precision_recall_curve(y_t_bin[:, i], y_p[:, i])
             label_text = names[i] if i < len(names) else f"Class {i}"
             ax_pr.plot(recall, precision, lw=2, label=label_text)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 from pathlib import Path
 import sys
@@ -12,10 +13,12 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from aura.config import ConfigurationError, DatasetConfig
+from aura.dataset_sources import IMAGE_EXTENSIONS
 from aura.inference import InferenceEngine
 from aura.model import AURAVideoMAEClassifier, ModelError
+from aura.preprocessing import read_video_frames, uniform_indices
 from aura.training import CheckpointManager
-from aura.visualization import AttentionVisualizer, export_publication_figures, plot_roc_pr_curves, plot_training_history
+from aura.visualization import AttentionVisualizer, plot_roc_pr_curves, plot_training_history
 
 LOGGER = logging.getLogger(__name__)
 
@@ -62,6 +65,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Compute device (default: auto).",
     )
     parser.add_argument("--verbose", action="store_true", help="Enable verbose debug logging.")
+    parser.add_argument("--history", type=Path, default=PROJECT_ROOT / "logs" / "history.json",
+                        help="Epoch history written by scripts/train.py.")
+    parser.add_argument("--predictions", type=Path, default=PROJECT_ROOT / "outputs" / "predictions.json",
+                        help="Class probabilities written by scripts/evaluate.py.")
     return parser
 
 
@@ -88,55 +95,55 @@ def main(argv: list[str] | None = None) -> int:
         args.output_dir.mkdir(parents=True, exist_ok=True)
         generated_files: dict[str, Path] = {}
 
-        # 1. Attention Heatmaps
+        if args.mode == "attention" and args.source is None:
+            raise ValueError("--mode attention requires --source.")
         if args.mode in {"attention", "all"} and args.source:
             LOGGER.info("Generating VideoMAE self-attention heatmap for: %s", args.source)
-            if args.checkpoint.is_file():
-                model = AURAVideoMAEClassifier(
-                    num_classes=len(dataset_config.labels),
-                    id2label={idx: label for label, idx in dataset_config.labels.items()},
-                    label2id=dataset_config.labels,
-                )
-                manager = CheckpointManager(args.checkpoint.parent)
-                manager.load_checkpoint(args.checkpoint, model, device=device_str)
-                engine = InferenceEngine(model=model, config=dataset_config, device=device_str)
+            if not args.checkpoint.is_file():
+                raise FileNotFoundError(f"Checkpoint not found: {args.checkpoint}")
+            if args.source.is_dir():
+                from PIL import Image
 
-                image_extensions = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
-                if args.source.is_dir():
-                    frame_paths = sorted([p for p in args.source.iterdir() if p.suffix.casefold() in image_extensions])
-                    if frame_paths:
-                        from PIL import Image
-                        images = [Image.open(p).convert("RGB") for p in frame_paths]
-                        viz = AttentionVisualizer(engine, device=device_str)
-                        attn_out = args.output_dir / f"attention_{args.source.name}.mp4"
-                        viz.generate_attention_clip(images, output_path=attn_out)
-                        generated_files["attention_clip"] = attn_out
+                paths = sorted(p for p in args.source.iterdir()
+                               if p.is_file() and p.suffix.casefold() in IMAGE_EXTENSIONS)
+                if not paths:
+                    raise ValueError(f"Frame directory is empty: {args.source}")
+                images = []
+                for index in uniform_indices(len(paths), dataset_config.clip_length):
+                    with Image.open(paths[index]) as image:
+                        images.append(image.convert("RGB"))
+            elif args.source.is_file():
+                images = read_video_frames(args.source, dataset_config.clip_length)
+            else:
+                raise FileNotFoundError(f"Source not found: {args.source}")
+            model = AURAVideoMAEClassifier(
+                num_classes=len(dataset_config.labels),
+                id2label={idx: label for label, idx in dataset_config.labels.items()},
+                label2id=dataset_config.labels,
+            )
+            manager = CheckpointManager(args.checkpoint.parent)
+            manager.load_checkpoint(args.checkpoint, model, device=device_str)
+            engine = InferenceEngine(model=model, config=dataset_config, device=device_str)
+            attn_out = args.output_dir / f"attention_{args.source.stem}.mp4"
+            AttentionVisualizer(engine, device=device_str).generate_attention_clip(images, attn_out)
+            generated_files["attention_clip"] = attn_out
 
         # 2. Training Curves
         if args.mode in {"curves", "all"}:
             LOGGER.info("Generating training and validation loss/accuracy curves...")
-            # Synthetic or loaded history
-            sample_history = [
-                {"epoch": 1, "train_loss": 0.65, "train_acc": 0.70, "val_loss": 0.58, "val_acc": 0.74},
-                {"epoch": 2, "train_loss": 0.45, "train_acc": 0.82, "val_loss": 0.41, "val_acc": 0.84},
-                {"epoch": 3, "train_loss": 0.32, "train_acc": 0.89, "val_loss": 0.35, "val_acc": 0.88},
-            ]
-            generated_files.update(plot_training_history(sample_history, args.output_dir))
+            history = json.loads(args.history.read_text(encoding="utf-8"))
+            if not isinstance(history, list) or not history:
+                raise ValueError(f"Training history is empty or invalid: {args.history}")
+            generated_files.update(plot_training_history(history, args.output_dir))
 
         # 3. ROC & PR Curves
         if args.mode in {"roc-pr", "all"}:
             LOGGER.info("Generating publication ROC and Precision-Recall curves...")
-            y_true = [0, 0, 1, 1, 2, 2]
-            y_probs = [
-                [0.85, 0.10, 0.05],
-                [0.90, 0.05, 0.05],
-                [0.10, 0.85, 0.05],
-                [0.15, 0.80, 0.05],
-                [0.05, 0.10, 0.85],
-                [0.10, 0.10, 0.80],
-            ]
-            names = ["Normal", "Violence", "Abuse"]
-            generated_files.update(plot_roc_pr_curves(y_true, y_probs, target_names=names, output_dir=args.output_dir))
+            predictions = json.loads(args.predictions.read_text(encoding="utf-8"))
+            generated_files.update(plot_roc_pr_curves(
+                predictions["y_true"], predictions["y_probs"],
+                target_names=predictions["target_names"], output_dir=args.output_dir,
+            ))
 
         print("\n--- Visualization Bundle Generated ---")
         for key, path in generated_files.items():
@@ -144,7 +151,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Saved publication figures to: {args.output_dir}")
         return 0
 
-    except (ConfigurationError, ModelError, FileNotFoundError, ValueError) as error:
+    except (ConfigurationError, ModelError, OSError, RuntimeError, KeyError, ValueError) as error:
         LOGGER.error("%s", error)
         return 2
 

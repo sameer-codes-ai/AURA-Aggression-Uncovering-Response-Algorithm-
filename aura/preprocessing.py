@@ -17,6 +17,7 @@ from PIL import Image, UnidentifiedImageError
 
 from aura.config import DatasetConfig
 from aura.dataset_sources import VideoSample
+from aura.state import ProcessingStatus
 
 LOGGER = logging.getLogger(__name__)
 
@@ -37,7 +38,7 @@ class ProcessResult:
 
     sample_id: str
     output_path: Path
-    status: str
+    status: ProcessingStatus | str
     message: str = ""
 
 
@@ -74,7 +75,7 @@ def process_samples(
         raise ValueError("workers must be at least 1")
     if dry_run:
         results = tuple(
-            ProcessResult(sample.identifier, output_clip_path(config, sample), "planned")
+            ProcessResult(sample.identifier, output_clip_path(config, sample), ProcessingStatus.PLANNED)
             for sample in items
         )
         return ProcessingSummary(0, 0, 0, results)
@@ -101,13 +102,13 @@ def process_samples(
                 except Exception as error:  # Defensive boundary for worker faults.
                     LOGGER.exception("Unexpected worker failure for %s", sample.identifier)
                     results.append(
-                        ProcessResult(sample.identifier, output_clip_path(config, sample), "failed", str(error))
+                        ProcessResult(sample.identifier, output_clip_path(config, sample), ProcessingStatus.FAILED, str(error))
                     )
     results.sort(key=lambda item: item.sample_id)
     return ProcessingSummary(
-        written=sum(item.status == "written" for item in results),
-        skipped=sum(item.status == "skipped" for item in results),
-        failed=sum(item.status == "failed" for item in results),
+        written=sum(item.status == ProcessingStatus.WRITTEN for item in results),
+        skipped=sum(item.status == ProcessingStatus.SKIPPED for item in results),
+        failed=sum(item.status == ProcessingStatus.FAILED for item in results),
         results=tuple(results),
     )
 
@@ -121,7 +122,7 @@ def output_clip_path(config: DatasetConfig, sample: VideoSample) -> Path:
 def _process_one(config: DatasetConfig, sample: VideoSample, *, overwrite: bool) -> ProcessResult:
     target = output_clip_path(config, sample)
     if target.exists() and not overwrite:
-        return ProcessResult(sample.identifier, target, "skipped", "Output already exists")
+        return ProcessResult(sample.identifier, target, ProcessingStatus.SKIPPED, "Output already exists")
 
     temporary = target.with_name(f".{target.name}.{uuid4().hex}.partial")
     try:
@@ -147,10 +148,10 @@ def _process_one(config: DatasetConfig, sample: VideoSample, *, overwrite: bool)
             shutil.rmtree(target)
         target.parent.mkdir(parents=True, exist_ok=True)
         temporary.replace(target)
-        return ProcessResult(sample.identifier, target, "written")
+        return ProcessResult(sample.identifier, target, ProcessingStatus.WRITTEN)
     except (OSError, UnidentifiedImageError, PreprocessingError) as error:
         LOGGER.warning("Failed to process %s: %s", sample.identifier, error)
-        return ProcessResult(sample.identifier, target, "failed", str(error))
+        return ProcessResult(sample.identifier, target, ProcessingStatus.FAILED, str(error))
     finally:
         if temporary.exists():
             shutil.rmtree(temporary, ignore_errors=True)
@@ -165,11 +166,11 @@ def _load_selected_frames(sample: VideoSample, clip_length: int) -> list[Image.I
                 images.append(image.convert("RGB"))
         return images
     if sample.media_type == "video":
-        return _read_video_frames(sample.path, clip_length)
+        return read_video_frames(sample.path, clip_length)
     raise PreprocessingError(f"Unknown media type: {sample.media_type}")
 
 
-def _read_video_frames(video_path: Path, clip_length: int) -> list[Image.Image]:
+def read_video_frames(video_path: Path, clip_length: int) -> list[Image.Image]:
     """Decode uniformly positioned video frames using OpenCV only when required."""
     try:
         import cv2
