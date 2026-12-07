@@ -48,15 +48,17 @@ AURA-Aggression-Uncovering-Response-Algorithm/
 
 To add a new video dataset source:
 
-1. Add your dataset folder structure under `data/raw/your_dataset_name`.
-2. Add a new `SourceConfig` entry in `configs/dataset.yaml`:
+1. Add your dataset folder structure under `datasets/your_dataset_name`.
+2. Add a new source mapping entry in `configs/dataset.yaml`:
    ```yaml
    sources:
-     - name: "my_custom_dataset"
-       source_type: "folder_per_class" # or "folder_per_video", "ucf_mixed_frames"
-       root_dir: "data/raw/my_custom_dataset"
-       split: "train"
-       enabled: true
+     my_custom_dataset:
+       type: folder_per_video # Supported: "folder_per_video", "ucf_mixed_frames", "shanghaitech_frames", "video_files"
+       path: datasets/my_custom_dataset
+       split: train
+       categories:
+         Violence: Violence
+         Normal: Normal
    ```
 3. Run dataset inspection and clip preprocessing:
    ```powershell
@@ -75,8 +77,8 @@ The `AURAVideoMAEClassifier` in `aura/model.py` wraps Hugging Face's `VideoMAEFo
   ```
 - To inspect total trainable parameters:
   ```python
-  count = model.get_trainable_parameters_count()
-  print(f"Trainable Parameters: {count['trainable']:,}")
+  trainable, total = model.get_trainable_parameters_count()
+  print(f"Trainable Parameters: {trainable:,} / {total:,}")
   ```
 
 ---
@@ -86,19 +88,20 @@ The `AURAVideoMAEClassifier` in `aura/model.py` wraps Hugging Face's `VideoMAEFo
 ```powershell
 # 1. Preprocess Clips
 python scripts/prepare_dataset.py process --workers 4
+python scripts/prepare_dataset.py split --seed 42
 
 # 2. Fine-Tune Model
-python scripts/train.py --resume checkpoints/latest.pt --epochs 10 --batch-size 4 --lr 5e-5
+python scripts/train.py --device cpu --epochs 10 --batch-size 1 --checkpoint-dir checkpoints/holdout --log-dir logs/holdout
 
 # 3. Evaluate Metrics & Confusion Matrix
-python scripts/evaluate.py --checkpoint checkpoints/best.pt --split train --output-dir outputs/eval_results
+python scripts/evaluate.py --checkpoint checkpoints/holdout/best.pt --split test --output-dir outputs/holdout
 
 # 4. Run Video Inference
-python scripts/infer.py --checkpoint checkpoints/best.pt --source sample.mp4 --output outputs/annotated.mp4
+python scripts/infer.py --checkpoint checkpoints/holdout/best.pt --source sample.mp4 --output outputs/annotated.mp4
 
 # 5. Launch Web Dashboard
-python scripts/run_dashboard.py --port 8000
+python scripts/run_dashboard.py --checkpoint checkpoints/holdout/best.pt --port 8000
 
 # 6. Export ONNX & INT8 Quantized Model
-python scripts/export_onnx.py --checkpoint checkpoints/best.pt --quantize --verify
+python scripts/export_onnx.py --checkpoint checkpoints/holdout/best.pt --quantize --verify
 ```

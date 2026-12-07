@@ -7,6 +7,7 @@ __pycache__/
 .ruff_cache/
 .coverage
 htmlcov/
+req.txt
 
 # Environments and editor settings
 .venv/
@@ -26,6 +27,9 @@ tensorboard/
 *.pt
 *.pth
 *.ckpt
+*.onnx
+*.onnx.data
+*.safetensors
 
 # Jupyter
 .ipynb_checkpoints/
@@ -34,6 +38,5 @@ tensorboard/
 .DS_Store
 Thumbs.db
 
-#Research docs
+# Local research drafts
 paper/
-MODEL_CARD.md
