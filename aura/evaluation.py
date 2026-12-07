@@ -80,6 +80,7 @@ class EvaluationMetrics:
             "f1_per_class": self.f1_per_class,
             "confusion_matrix": self.confusion_matrix,
             "confusion_labels": self.confusion_labels,
+            "classification_report_text": self.classification_report_text,
             "roc_auc_macro": self.roc_auc_macro,
             "roc_auc_per_class": self.roc_auc_per_class,
             "total_samples": self.total_samples,

@@ -35,7 +35,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--host",
         type=str,
         default="127.0.0.1",
-        help="Server host address (default: 127.0.0.1).",
+        help="Local loopback address (default: 127.0.0.1).",
     )
     parser.add_argument(
         "--port",

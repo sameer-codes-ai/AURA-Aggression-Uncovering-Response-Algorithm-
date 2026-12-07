@@ -1,4 +1,29 @@
-// AURA Web Dashboard Interactive Logic
+// AURA Web Dashboard Interactive Logic with Explicit State Machines
+
+// Client-Side State Definitions
+const UploadState = {
+  IDLE: "idle",
+  DRAGGING: "dragging",
+  UPLOADING: "uploading",
+  INFERRING: "inferring",
+  COMPLETED: "completed",
+  FAILED: "failed",
+};
+
+const WebcamState = {
+  DISCONNECTED: "disconnected",
+  REQUESTING: "requesting",
+  STREAMING: "streaming",
+  ERROR: "error",
+};
+
+// Global state trackers
+let currentUploadState = UploadState.IDLE;
+let currentWebcamState = WebcamState.DISCONNECTED;
+let webcamStream = null;
+let webcamTimer = null;
+let webcamRequest = null;
+let inferenceSettings = null;
 
 document.addEventListener("DOMContentLoaded", () => {
   initTabs();
@@ -21,59 +46,227 @@ function initTabs() {
       panes.forEach((p) => p.classList.remove("active"));
 
       btn.classList.add("active");
-      document.getElementById(`tab-${tabId}`).classList.add("active");
+      const targetPane = document.getElementById(`tab-${tabId}`);
+      if (targetPane) targetPane.classList.add("active");
     });
   });
 }
 
-// Check Backend Status
+// System Status Check & Polling
 function initStatusCheck() {
   fetch("/api/status")
     .then((res) => res.json())
     .then((data) => {
       const statusText = document.getElementById("system-status-text");
+      const statusDot = document.querySelector(".status-indicator .status-dot");
+
       if (data.status === "online") {
-        statusText.textContent = data.model_loaded ? "Model Ready" : "System Online (No Checkpoint)";
+        inferenceSettings = data.model_loaded ? data : null;
+        if (data.model_loaded) {
+          statusText.textContent = `Model Ready (${data.device.toUpperCase()})`;
+          if (statusDot) statusDot.className = "status-dot online";
+        } else {
+          statusText.textContent = "Server Online (No Checkpoint)";
+          if (statusDot) statusDot.className = "status-dot online";
+        }
       }
     })
     .catch(() => {
-      document.getElementById("system-status-text").textContent = "Offline";
+      const statusText = document.getElementById("system-status-text");
+      const statusDot = document.querySelector(".status-indicator .status-dot");
+      if (statusText) statusText.textContent = "Server Offline";
+      if (statusDot) statusDot.className = "status-dot offline";
     });
 }
 
-// Live Webcam Controls
-let stream = null;
+// Webcam Explicit State Transition Handler
+function setWebcamState(nextState, context = {}) {
+  const toggleBtn = document.getElementById("btn-toggle-cam");
+  const threatBadge = document.getElementById("live-threat-badge");
+  currentWebcamState = nextState;
 
+  switch (nextState) {
+    case WebcamState.DISCONNECTED:
+      toggleBtn.disabled = false;
+      toggleBtn.textContent = "Start Camera";
+      threatBadge.textContent = "STATUS: STANDBY";
+      threatBadge.className = "badge badge-normal";
+      logEvent("Camera stream stopped.", "info");
+      break;
+
+    case WebcamState.REQUESTING:
+      toggleBtn.disabled = true;
+      toggleBtn.textContent = "Requesting Access...";
+      threatBadge.textContent = "INITIALIZING FEED...";
+      threatBadge.className = "badge badge-normal";
+      logEvent("Requesting webcam device permissions...", "info");
+      break;
+
+    case WebcamState.STREAMING:
+      toggleBtn.disabled = false;
+      toggleBtn.textContent = "Stop Camera";
+      threatBadge.textContent = inferenceSettings ? "BUFFERING FRAMES" : "CAMERA PREVIEW ONLY";
+      threatBadge.className = "badge badge-normal";
+      logEvent("Camera stream started.", "info");
+      break;
+
+    case WebcamState.ERROR:
+      toggleBtn.disabled = false;
+      toggleBtn.textContent = "Start Camera";
+      threatBadge.textContent = "FEED ERROR";
+      threatBadge.className = "badge badge-threat";
+      logEvent(`Camera error: ${context.message || "Failed to initialize device"}`, "danger");
+      break;
+  }
+}
+
+// Live Webcam Controls
 function initWebcamControls() {
   const toggleBtn = document.getElementById("btn-toggle-cam");
   const videoElem = document.getElementById("webcam-video");
 
   toggleBtn.addEventListener("click", () => {
-    if (stream) {
-      // Stop webcam
-      stream.getTracks().forEach((track) => track.stop());
-      stream = null;
+    if (webcamStream) {
+      clearInterval(webcamTimer);
+      if (webcamRequest) webcamRequest.abort();
+      webcamStream.getTracks().forEach((track) => track.stop());
+      webcamStream = null;
       videoElem.srcObject = null;
-      toggleBtn.textContent = "Start Camera";
-      logEvent("Camera stream stopped.");
+      document.getElementById("fps-counter").textContent = "Sample FPS: --";
+      document.getElementById("confidence-meter").textContent = "Confidence: --";
+      document.getElementById("predicted-class-name").textContent = "--";
+      document.getElementById("gauge-fill").style.width = "0%";
+      setWebcamState(WebcamState.DISCONNECTED);
     } else {
-      // Start webcam
+      // Request webcam access
+      setWebcamState(WebcamState.REQUESTING);
       navigator.mediaDevices
         .getUserMedia({ video: true, audio: false })
         .then((mediaStream) => {
-          stream = mediaStream;
+          webcamStream = mediaStream;
           videoElem.srcObject = mediaStream;
-          toggleBtn.textContent = "Stop Camera";
-          logEvent("Camera stream started successfully.");
+          setWebcamState(WebcamState.STREAMING);
+          if (inferenceSettings) startWebcamInference(videoElem, mediaStream, inferenceSettings);
         })
         .catch((err) => {
-          logEvent(`Camera access error: ${err.message}`, "danger");
+          setWebcamState(WebcamState.ERROR, { message: err.message });
         });
     }
   });
 }
 
-// File Upload Analysis
+function startWebcamInference(video, stream, settings) {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = settings.image_size;
+  const context = canvas.getContext("2d");
+  const frames = [];
+  const intervalMs = 125;
+  const started = performance.now();
+  let sampled = 0;
+  let lastVideoTime = -1;
+  let inFlight = false;
+
+  webcamTimer = setInterval(async () => {
+    if (webcamStream !== stream || video.readyState < 2 || video.currentTime === lastVideoTime) return;
+    lastVideoTime = video.currentTime;
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    frames.push(canvas.toDataURL("image/jpeg", 0.75).split(",", 2)[1]);
+    if (frames.length > settings.clip_length) frames.shift();
+    sampled += 1;
+    const sampleFPS = sampled * 1000 / (performance.now() - started);
+    document.getElementById("fps-counter").textContent = "Sample FPS: " + sampleFPS.toFixed(1);
+    if (frames.length < settings.clip_length || inFlight) return;
+
+    inFlight = true;
+    const request = new AbortController();
+    webcamRequest = request;
+    try {
+      const response = await fetch("/api/predict/clip", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({frames}),
+        signal: request.signal,
+      });
+      const result = await response.json();
+      if (webcamStream !== stream) return;
+      const badge = document.getElementById("live-threat-badge");
+      if (!response.ok) {
+        badge.textContent = result.error || "Prediction unavailable";
+        badge.className = "badge badge-normal";
+        return;
+      }
+      const normal = result.class_name.toLowerCase() === "normal";
+      badge.textContent = result.class_name;
+      badge.className = normal ? "badge badge-normal" : "badge badge-threat";
+      document.getElementById("predicted-class-name").textContent = result.class_name;
+      document.getElementById("confidence-meter").textContent =
+        "Confidence: " + (100 * result.confidence).toFixed(1) + "%";
+      const anomaly = 1 - (result.probabilities.Normal ?? 0);
+      document.getElementById("gauge-fill").style.width = (anomaly * 100).toFixed(1) + "%";
+    } catch (error) {
+      if (error.name !== "AbortError" && webcamStream === stream) {
+        document.getElementById("live-threat-badge").textContent = "Prediction unavailable";
+      }
+    } finally {
+      inFlight = false;
+      if (webcamRequest === request) webcamRequest = null;
+    }
+  }, intervalMs);
+}
+
+// File Upload State Transition Handler
+function setUploadState(nextState, context = {}) {
+  const container = document.getElementById("file-progress-container");
+  const filenameElem = document.getElementById("upload-filename");
+  const statusElem = document.getElementById("upload-status-text");
+  const fillElem = document.getElementById("upload-progress-fill");
+  currentUploadState = nextState;
+
+  switch (nextState) {
+    case UploadState.IDLE:
+      container.classList.add("hidden");
+      fillElem.style.width = "0%";
+      break;
+
+    case UploadState.DRAGGING:
+      // Visual drag indicator handled by style border
+      break;
+
+    case UploadState.UPLOADING:
+      container.classList.remove("hidden");
+      filenameElem.textContent = context.fileName || "video_upload.mp4";
+      statusElem.textContent = "Transferring video bytes to server...";
+      fillElem.style.width = "30%";
+      fillElem.style.backgroundColor = "#38bdf8";
+      logEvent(`Uploading file: ${context.fileName}`, "info");
+      break;
+
+    case UploadState.INFERRING:
+      container.classList.remove("hidden");
+      statusElem.textContent = "Extracting 16 frames & running VideoMAE classifier...";
+      fillElem.style.width = "75%";
+      fillElem.style.backgroundColor = "#818cf8";
+      break;
+
+    case UploadState.COMPLETED:
+      container.classList.remove("hidden");
+      statusElem.textContent = "Inference & annotation complete!";
+      fillElem.style.width = "100%";
+      fillElem.style.backgroundColor = "#22c55e";
+      logEvent(`Video processed. Class: ${context.className || "Ready"}, Conf: ${((context.confidence || 1.0) * 100).toFixed(1)}%`, "info");
+      break;
+
+    case UploadState.FAILED:
+      container.classList.remove("hidden");
+      statusElem.textContent = `Error: ${context.error || "Processing failed"}`;
+      fillElem.style.width = "100%";
+      fillElem.style.backgroundColor = "#ef4444";
+      logEvent(`Upload analysis error: ${context.error}`, "danger");
+      break;
+  }
+}
+
+// File Upload Drag & Drop Initialization
 function initFileUpload() {
   const dropZone = document.getElementById("drop-zone");
   const fileInput = document.getElementById("file-input");
@@ -83,10 +276,14 @@ function initFileUpload() {
   dropZone.addEventListener("dragover", (e) => {
     e.preventDefault();
     dropZone.style.borderColor = "#38bdf8";
+    setUploadState(UploadState.DRAGGING);
   });
 
   dropZone.addEventListener("dragleave", () => {
     dropZone.style.borderColor = "rgba(255, 255, 255, 0.08)";
+    if (currentUploadState === UploadState.DRAGGING) {
+      setUploadState(UploadState.IDLE);
+    }
   });
 
   dropZone.addEventListener("drop", (e) => {
@@ -108,37 +305,58 @@ function uploadFile(file) {
   const formData = new FormData();
   formData.append("video", file);
 
-  const container = document.getElementById("file-progress-container");
-  const filenameElem = document.getElementById("upload-filename");
-  const statusElem = document.getElementById("upload-status-text");
-  const fillElem = document.getElementById("upload-progress-fill");
+  setUploadState(UploadState.UPLOADING, { fileName: file.name });
 
-  container.classList.remove("hidden");
-  filenameElem.textContent = file.name;
-  statusElem.textContent = "Uploading & Processing...";
-  fillElem.style.width = "40%";
+  // Simulate progress transition to inferring phase after dispatch
+  setTimeout(() => {
+    if (currentUploadState === UploadState.UPLOADING) {
+      setUploadState(UploadState.INFERRING, { fileName: file.name });
+    }
+  }, 400);
 
   fetch("/api/predict/video", {
     method: "POST",
     body: formData,
   })
-    .then((res) => res.json())
+    .then(async (res) => {
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Video request failed.");
+      return data;
+    })
     .then((data) => {
-      fillElem.style.width = "100%";
-      statusElem.textContent = "Complete!";
+      if (data.error) {
+        throw new Error(data.error);
+      }
+
+      setUploadState(UploadState.COMPLETED, {
+        fileName: file.name,
+        className: data.class_name,
+        confidence: data.confidence,
+      });
 
       if (data.annotated_video_url) {
         document.getElementById("result-placeholder").classList.add("hidden");
         const resultContent = document.getElementById("result-content");
         resultContent.classList.remove("hidden");
 
+        if (data.class_name) {
+          const predLabel = document.getElementById("res-pred-label");
+          if (predLabel) predLabel.textContent = data.class_name.toUpperCase();
+        }
+        if (data.confidence !== undefined) {
+          const predConf = document.getElementById("res-pred-conf");
+          if (predConf) predConf.textContent = `${(data.confidence * 100).toFixed(1)}% Confidence`;
+        }
+
         const videoPlayer = document.getElementById("annotated-result-video");
         videoPlayer.src = data.annotated_video_url;
-        videoPlayer.play();
+        videoPlayer.play().catch(() => {
+          // Auto-play might be blocked by browser policy without user interaction
+        });
       }
     })
     .catch((err) => {
-      statusElem.textContent = `Error: ${err.message}`;
+      setUploadState(UploadState.FAILED, { error: err.message });
     });
 }
 
@@ -153,6 +371,10 @@ function fetchAnalytics() {
         document.getElementById("val-recall").textContent = `${(data.recall_macro * 100).toFixed(1)}%`;
         document.getElementById("val-f1").textContent = `${(data.f1_macro * 100).toFixed(1)}%`;
       }
+      const reportBlock = document.getElementById("report-code-block");
+      if (reportBlock && data.classification_report_text) {
+        reportBlock.textContent = data.classification_report_text;
+      }
     })
     .catch(() => {});
 }
@@ -160,6 +382,7 @@ function fetchAnalytics() {
 // Event Log Helper
 function logEvent(message, type = "info") {
   const feed = document.getElementById("event-log-feed");
+  if (!feed) return;
   const now = new Date().toTimeString().split(" ")[0];
 
   const item = document.createElement("div");

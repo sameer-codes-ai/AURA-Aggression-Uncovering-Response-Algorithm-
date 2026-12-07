@@ -46,15 +46,15 @@
           <div class="glass-card video-card">
             <div class="card-header">
               <h2>Live Camera Feed</h2>
-              <div class="badge badge-normal" id="live-threat-badge">STATUS: SECURE</div>
+              <div class="badge badge-normal" id="live-threat-badge">STATUS: STANDBY</div>
             </div>
             
             <div class="video-container">
               <video id="webcam-video" autoplay playsinline muted></video>
               <canvas id="annotation-canvas"></canvas>
               <div class="video-overlay-info">
-                <span id="fps-counter">FPS: --</span>
-                <span id="confidence-meter">Confidence: --%</span>
+                <span id="fps-counter">Sample FPS: --</span>
+                <span id="confidence-meter">Confidence: --</span>
               </div>
             </div>
 
@@ -73,11 +73,11 @@
               <h3>Live Threat Assessment</h3>
               <div class="gauge-container">
                 <div class="gauge-bar">
-                  <div class="gauge-fill" id="gauge-fill" style="width: 15%;"></div>
+                  <div class="gauge-fill" id="gauge-fill" style="width: 0%;"></div>
                 </div>
                 <div class="gauge-labels">
                   <span>Normal</span>
-                  <span id="predicted-class-name">NORMAL</span>
+                  <span id="predicted-class-name">--</span>
                   <span>Anomaly</span>
                 </div>
               </div>
