@@ -14,3 +14,11 @@ checkpoint_dir: "checkpoints"
 log_dir: "logs"
 gradient_accumulation_steps: 1
 max_grad_norm: 1.0
+
+# Class imbalance mitigation settings
+loss_type: "weighted_ce"          # Options: "weighted_ce", "focal", "ce"
+class_weights: "auto"             # "auto" computes inverse class frequencies, or null for uniform
+balanced_sampling: true           # Uses WeightedRandomSampler to ensure uniform class frequency in batches
+label_smoothing: 0.05             # Prevents overconfidence on dominant classes
+focal_gamma: 2.0                  # Focal loss gamma parameter
+monitor_metric: "val_f1"          # Metric for early stopping & best checkpoint: "val_f1" or "val_loss"

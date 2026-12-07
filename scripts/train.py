@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 from pathlib import Path
 import sys
@@ -20,7 +21,8 @@ if str(PROJECT_ROOT) not in sys.path:
 from aura.config import ConfigurationError, DatasetConfig
 from aura.dataset import AURAVideoDataset, DatasetLoadError, create_dataloader
 from aura.model import AURAVideoMAEClassifier, ModelError
-from aura.training import CheckpointManager, Trainer
+from aura.splits import split_fingerprint
+from aura.training import Trainer
 
 LOGGER = logging.getLogger(__name__)
 
@@ -41,6 +43,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to training configuration YAML.",
     )
     parser.add_argument("--epochs", type=int, default=None, help="Number of training epochs.")
+    parser.add_argument("--seed", type=int, default=42, help="PyTorch training seed.")
+    parser.add_argument("--threads", type=int, help="Limit PyTorch CPU threads.")
+    parser.add_argument(
+        "--no-validation", action="store_true", help="Explicitly run without a validation split."
+    )
     parser.add_argument("--batch-size", type=int, default=None, help="DataLoader batch size.")
     parser.add_argument("--lr", type=float, default=None, help="Learning rate.")
     parser.add_argument(
@@ -66,14 +73,47 @@ def build_parser() -> argparse.ArgumentParser:
         "--resume",
         type=Path,
         default=None,
-        help="Path to checkpoint file to resume training from.",
+        help="Resume from latest.pt or pending-validation.pt after an interrupted validation.",
+    )
+    parser.add_argument("--device", type=str, default="auto", choices=["auto", "cpu", "cuda"], help="Compute device (default: auto).")
+    parser.add_argument(
+        "--loss-type",
+        type=str,
+        default=None,
+        choices=["weighted_ce", "focal", "ce"],
+        help="Loss function type for handling class imbalance (default: from train.yaml).",
     )
     parser.add_argument(
-        "--device",
+        "--balanced-sampling",
+        action="store_true",
+        default=None,
+        help="Enable WeightedRandomSampler for uniform batch representation across classes.",
+    )
+    parser.add_argument(
+        "--no-balanced-sampling",
+        dest="balanced_sampling",
+        action="store_false",
+        help="Disable WeightedRandomSampler.",
+    )
+    parser.add_argument(
+        "--class-weights",
         type=str,
-        default="auto",
-        choices=["auto", "cpu", "cuda"],
-        help="Compute device (default: auto).",
+        default=None,
+        choices=["auto", "none"],
+        help="Class weight mode ('auto' computes inverse frequency, 'none' disables weighting).",
+    )
+    parser.add_argument(
+        "--label-smoothing",
+        type=float,
+        default=None,
+        help="Label smoothing factor (e.g. 0.05).",
+    )
+    parser.add_argument(
+        "--monitor-metric",
+        type=str,
+        default=None,
+        choices=["val_f1", "val_loss", "val_acc"],
+        help="Metric to monitor for early stopping and best checkpoint selection (default: val_f1).",
     )
     parser.add_argument("--verbose", action="store_true", help="Enable verbose debug logging.")
     return parser
@@ -101,10 +141,21 @@ def main(argv: list[str] | None = None) -> int:
     try:
         dataset_config = DatasetConfig.load(args.config)
         train_defaults = load_train_settings(args.train_config)
+        if args.resume is not None and not args.resume.is_file():
+            raise FileNotFoundError(f"Resume checkpoint not found: {args.resume}")
+        import torch
 
-        epochs = args.epochs or train_defaults.get("epochs", 10)
-        batch_size = args.batch_size or train_defaults.get("batch_size", 4)
-        learning_rate = args.lr or train_defaults.get("learning_rate", 5e-5)
+        torch.manual_seed(args.seed)
+        if args.threads is not None:
+            if args.threads < 1:
+                raise ValueError("--threads must be positive.")
+            torch.set_num_threads(args.threads)
+
+        epochs = args.epochs if args.epochs is not None else train_defaults.get("epochs", 10)
+        batch_size = args.batch_size if args.batch_size is not None else train_defaults.get("batch_size", 4)
+        learning_rate = args.lr if args.lr is not None else train_defaults.get("learning_rate", 5e-5)
+        if epochs < 1 or batch_size < 1 or learning_rate <= 0:
+            raise ValueError("Epochs, batch size, and learning rate must be positive.")
         freeze_backbone = (
             args.freeze_backbone
             if args.freeze_backbone is not None
@@ -139,20 +190,48 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 2
 
-        # Validation dataset (optional)
         val_dataset = None
-        try:
-            val_dataset = AURAVideoDataset(
-                dataset_config.processed_dir, split="val", config=dataset_config
+        if not args.no_validation:
+            try:
+                val_dataset = AURAVideoDataset(
+                    dataset_config.processed_dir, split="val", config=dataset_config
+                )
+                if not len(val_dataset):
+                    raise DatasetLoadError("Validation split is empty.")
+            except DatasetLoadError as error:
+                LOGGER.error("%s Run 'python scripts/prepare_dataset.py split' first.", error)
+                return 2
+
+        loss_type = args.loss_type or train_defaults.get("loss_type", "weighted_ce")
+        balanced_sampling = (
+            args.balanced_sampling
+            if args.balanced_sampling is not None
+            else train_defaults.get("balanced_sampling", True)
+        )
+        class_weights_mode = args.class_weights or train_defaults.get("class_weights", "auto")
+        label_smoothing = (
+            args.label_smoothing
+            if args.label_smoothing is not None
+            else train_defaults.get("label_smoothing", 0.05)
+        )
+        focal_gamma = float(train_defaults.get("focal_gamma", 2.0))
+        monitor_metric = args.monitor_metric or train_defaults.get("monitor_metric", "val_f1")
+
+        # Compute balanced class weights from dataset if enabled
+        class_weights = None
+        if class_weights_mode == "auto":
+            class_weights = train_dataset.compute_class_weights(method="balanced", smoothing=0.1)
+            LOGGER.info(
+                "Computed inverse-frequency class weights: %s",
+                {train_dataset.id_to_label[i]: round(w, 2) for i, w in enumerate(class_weights)},
             )
-            if len(val_dataset) == 0:
-                val_dataset = None
-        except DatasetLoadError:
-            val_dataset = None
 
         try:
             train_loader = create_dataloader(
-                train_dataset, batch_size=batch_size, shuffle=True
+                train_dataset,
+                batch_size=batch_size,
+                shuffle=True,
+                balanced_sampling=balanced_sampling,
             )
             val_loader = (
                 create_dataloader(val_dataset, batch_size=batch_size, shuffle=False)
@@ -163,40 +242,50 @@ def main(argv: list[str] | None = None) -> int:
             LOGGER.error("Failed to create DataLoader: %s", error)
             return 2
 
-        LOGGER.info("Initializing VideoMAE classifier (%s)...", model_name)
+        LOGGER.info("Initializing VideoMAE classifier (%s, loss=%s)...", model_name, loss_type)
         model = AURAVideoMAEClassifier(
             num_classes=train_dataset.num_classes,
             id2label=train_dataset.id_to_label,
             label2id=train_dataset.label_to_id,
             pretrained_model_name_or_path=model_name,
             freeze_backbone=freeze_backbone,
+            class_weights=class_weights,
+            loss_type=loss_type,
+            label_smoothing=label_smoothing,
+            focal_gamma=focal_gamma,
         )
-
-        start_epoch = 1
-        if args.resume and args.resume.is_file():
-            LOGGER.info("Resuming training from checkpoint: %s", args.resume)
-            manager = CheckpointManager(checkpoint_dir)
-            checkpoint = manager.load_checkpoint(args.resume, model, device=device_str)
-            start_epoch = checkpoint.get("epoch", 0) + 1
-            LOGGER.info("Resuming at epoch %d", start_epoch)
 
         trainer = Trainer(
             model=model,
             train_dataloader=train_loader,
             val_dataloader=val_loader,
             epochs=epochs,
+            learning_rate=learning_rate,
+            weight_decay=train_defaults.get("weight_decay", 0.01),
             device=device_str,
             checkpoint_dir=checkpoint_dir,
             log_dir=log_dir,
+            early_stopping_patience=train_defaults.get("early_stopping_patience", 3),
+            early_stopping_min_delta=train_defaults.get("early_stopping_min_delta", 0.001),
             unfreeze_epoch=unfreeze_epoch,
+            monitor_metric=monitor_metric,
+            dataset_fingerprint=split_fingerprint(dataset_config.processed_dir),
         )
 
+        start_epoch = trainer.resume(args.resume) if args.resume else 1
         summary = trainer.fit(start_epoch=start_epoch)
+        history_path = Path(log_dir) / "history.json"
+        history_path.parent.mkdir(parents=True, exist_ok=True)
+        history_path.write_text(json.dumps(summary["history"], indent=2) + "\n", encoding="utf-8")
         print("\n--- Training Complete ---")
-        print(f"Best Validation Loss: {summary['best_val_loss']:.4f}")
+        if summary["best_val_loss"] is not None:
+            print(f"Selected checkpoint validation loss: {summary['best_val_loss']:.4f}")
+        else:
+            print(f"Best training loss: {summary['best_train_loss']:.4f}")
+        print(f"Saved epoch metrics to: {history_path}")
         return 0
 
-    except (ConfigurationError, ModelError, ValueError) as error:
+    except (ConfigurationError, ImportError, ModelError, OSError, RuntimeError, ValueError) as error:
         LOGGER.error("%s", error)
         return 2
 

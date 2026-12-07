@@ -48,3 +48,24 @@ def test_metrics_tracker() -> None:
     summary = tracker.get_summary()
     assert summary.total_samples == 2
     assert summary.loss == 0.5
+
+
+def test_trainer_learning_rate_propagation(tmp_path: Path) -> None:
+    from aura.training import Trainer
+
+    class DummyModel:
+        def __init__(self) -> None:
+            self.p = None
+
+    trainer = Trainer(
+        model=DummyModel(),
+        train_dataloader=[],
+        learning_rate=1e-4,
+        weight_decay=0.05,
+        checkpoint_dir=tmp_path / "checkpoints",
+        log_dir=tmp_path / "logs",
+    )
+    assert trainer.learning_rate == 1e-4
+    assert trainer.weight_decay == 0.05
+    if trainer.writer is not None:
+        trainer.writer.close()

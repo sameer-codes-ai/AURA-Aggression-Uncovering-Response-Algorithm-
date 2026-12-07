@@ -12,6 +12,23 @@ except ImportError:
     HAS_DEPENDENCIES = False
 
 
+@pytest.fixture(autouse=True)
+def local_videomae(monkeypatch):
+    if not HAS_DEPENDENCIES:
+        return
+
+    from transformers import VideoMAEConfig, VideoMAEForVideoClassification
+
+    def create_local(_name, *, num_labels, id2label, label2id, **_kwargs):
+        return VideoMAEForVideoClassification(VideoMAEConfig(
+            num_labels=num_labels, id2label=id2label, label2id=label2id,
+            hidden_size=16, num_hidden_layers=2, num_attention_heads=4, intermediate_size=32,
+            image_size=16, patch_size=8, num_frames=4,
+        ))
+
+    monkeypatch.setattr(VideoMAEForVideoClassification, "from_pretrained", create_local)
+
+
 def test_model_initialization_without_crash() -> None:
     if not HAS_DEPENDENCIES:
         with pytest.raises(ModelError):
@@ -37,3 +54,30 @@ def test_model_freezing_and_unfreezing_logic() -> None:
     model.freeze_backbone()
     trainable_frozen, _ = model.get_trainable_parameters_count()
     assert trainable_frozen < total_after
+
+
+def test_model_loss_computation_weighted_and_focal() -> None:
+    if not HAS_DEPENDENCIES:
+        pytest.skip("PyTorch or Transformers not installed in current environment.")
+
+    model = AURAVideoMAEClassifier(
+        num_classes=3,
+        class_weights=[1.0, 2.0, 5.0],
+        loss_type="weighted_ce",
+    )
+    assert model.class_weights_tensor is not None
+    assert model.class_weights_tensor.shape == (3,)
+
+    logits = torch.tensor([[2.0, 0.5, 0.1], [0.1, 1.5, 0.2]])
+    labels = torch.tensor([0, 2])
+    loss = model.compute_loss(logits, labels)
+    assert loss.item() > 0.0
+
+    # Test focal loss mode
+    model_focal = AURAVideoMAEClassifier(
+        num_classes=3,
+        loss_type="focal",
+        focal_gamma=2.0,
+    )
+    focal_loss = model_focal.compute_loss(logits, labels)
+    assert focal_loss.item() > 0.0

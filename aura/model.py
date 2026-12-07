@@ -44,6 +44,10 @@ class AURAVideoMAEClassifier(nn.Module):
         pretrained_model_name_or_path: str = "MCG-NJU/videomae-base",
         freeze_backbone: bool = True,
         dropout_rate: float = 0.1,
+        class_weights: Any | None = None,
+        loss_type: str = "weighted_ce",
+        label_smoothing: float = 0.05,
+        focal_gamma: float = 2.0,
     ) -> None:
         """Initialize the VideoMAE classifier."""
         super().__init__()
@@ -65,6 +69,21 @@ class AURAVideoMAEClassifier(nn.Module):
 
         self.num_classes = num_classes
         self.freeze_backbone_flag = freeze_backbone
+        self.loss_type = loss_type
+        self.label_smoothing = label_smoothing
+        self.focal_gamma = focal_gamma
+
+        if _TORCH_AVAILABLE and class_weights is not None:
+            weights_tensor = (
+                class_weights
+                if isinstance(class_weights, torch.Tensor)
+                else torch.tensor(class_weights, dtype=torch.float32)
+            )
+            self.register_buffer("class_weights_tensor", weights_tensor)
+        elif _TORCH_AVAILABLE:
+            self.register_buffer("class_weights_tensor", None)
+        else:
+            self.class_weights_tensor = None
 
         try:
             self.model = VideoMAEForVideoClassification.from_pretrained(
@@ -142,18 +161,58 @@ class AURAVideoMAEClassifier(nn.Module):
         total = sum(p.numel() for p in self.model.parameters())
         return (trainable, total)
 
+    def compute_loss(self, logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+        """Compute class-balanced or focal loss to prevent class collapse on rare categories."""
+        if not _TORCH_AVAILABLE:
+            raise ModelError("PyTorch is required for loss computation.")
+
+        weights = getattr(self, "class_weights_tensor", None)
+        if weights is not None and weights.device != logits.device:
+            weights = weights.to(logits.device)
+
+        if self.loss_type == "focal":
+            ce = torch.nn.functional.cross_entropy(
+                logits,
+                labels,
+                weight=weights,
+                reduction="none",
+                label_smoothing=self.label_smoothing,
+            )
+            pt = torch.exp(-ce)
+            focal = ((1.0 - pt) ** self.focal_gamma) * ce
+            return focal.mean()
+        elif self.loss_type == "weighted_ce" and weights is not None:
+            return torch.nn.functional.cross_entropy(
+                logits,
+                labels,
+                weight=weights,
+                label_smoothing=self.label_smoothing,
+            )
+        else:
+            return torch.nn.functional.cross_entropy(
+                logits,
+                labels,
+                label_smoothing=self.label_smoothing,
+            )
+
     def forward(
         self,
         pixel_values: torch.Tensor,
         labels: torch.Tensor | None = None,
     ) -> dict[str, Any]:
-        """Forward pass through VideoMAE."""
+        """Forward pass through VideoMAE with optional class-balanced loss."""
         if self.model is None:
             raise ModelError("Model was initialized without PyTorch/Transformers dependencies.")
 
-        outputs = self.model(pixel_values=pixel_values, labels=labels)
+        outputs = self.model(pixel_values=pixel_values, labels=None)
+        logits = outputs.logits
+
+        loss = None
+        if labels is not None:
+            loss = self.compute_loss(logits, labels)
+
         return {
-            "logits": outputs.logits,
-            "loss": outputs.loss,
+            "logits": logits,
+            "loss": loss,
             "outputs": outputs,
         }

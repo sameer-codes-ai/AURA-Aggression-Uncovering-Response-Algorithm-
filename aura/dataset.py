@@ -161,6 +161,58 @@ class AURAVideoDataset(Dataset):
                 counts[sample.label_name] += 1
         return counts
 
+    def compute_class_weights(
+        self,
+        method: str = "balanced",
+        smoothing: float = 0.1,
+    ) -> list[float]:
+        """Compute per-class weights for loss re-balancing across imbalanced classes.
+
+        Args:
+            method: 'balanced' for inverse frequency (N / (C * Nc)),
+                    'sqrt' for smoothed inverse square root frequency (sqrt(N / Nc)).
+            smoothing: Smoothing parameter in [0, 1] to temper extreme weight spikes.
+
+        Returns:
+            List of float weights aligned with label IDs [0..num_classes-1].
+        """
+        counts = self.class_counts
+        total_samples = len(self.samples)
+        num_classes = self.num_classes
+        if total_samples == 0 or num_classes == 0:
+            return [1.0] * num_classes
+
+        weights: list[float] = []
+        for idx in range(num_classes):
+            label_name = self.id_to_label.get(idx, "")
+            count = counts.get(label_name, 0)
+            if count == 0:
+                weights.append(1.0)
+                continue
+
+            if method == "sqrt":
+                raw_w = (total_samples / max(1, count)) ** 0.5
+            else:  # 'balanced'
+                raw_w = total_samples / (num_classes * max(1, count))
+
+            smoothed_w = (1.0 - smoothing) * raw_w + smoothing * 1.0
+            weights.append(float(smoothed_w))
+
+        # Normalize weights so their mean is 1.0
+        mean_w = sum(weights) / len(weights)
+        if mean_w > 0:
+            weights = [w / mean_w for w in weights]
+        return weights
+
+    def compute_sample_weights(self) -> list[float]:
+        """Compute sampling weight for each sample for WeightedRandomSampler."""
+        counts = self.class_counts
+        weights: list[float] = []
+        for sample in self.samples:
+            count = counts.get(sample.label_name, 1)
+            weights.append(1.0 / max(1, count))
+        return weights
+
     def _discover_labels(self, root: Path, metadata_paths: Sequence[Path] | None) -> dict[str, int]:
         labels: set[str] = set()
         for metadata_file in metadata_paths if metadata_paths is not None else root.rglob("metadata.json"):
@@ -287,22 +339,46 @@ def create_dataloader(
     dataset: AURAVideoDataset,
     batch_size: int = 4,
     shuffle: bool = False,
+    balanced_sampling: bool = False,
     num_workers: int = 0,
     pin_memory: bool = False,
     drop_last: bool = False,
     collate_fn: Callable[[list[dict[str, Any]]], dict[str, Any]] | None = None,
 ) -> DataLoader:
-    """Construct a PyTorch DataLoader for an AURAVideoDataset instance."""
+    """Construct a PyTorch DataLoader for an AURAVideoDataset instance.
+
+    Args:
+        dataset: AURAVideoDataset instance.
+        batch_size: Number of samples per batch.
+        shuffle: Whether to shuffle data (ignored if balanced_sampling is True).
+        balanced_sampling: If True, uses WeightedRandomSampler to uniformly sample minority classes.
+        num_workers: Number of worker subprocesses.
+        pin_memory: Pin memory for GPU transfer.
+        drop_last: Drop the last incomplete batch.
+        collate_fn: Function to merge samples into batches.
+    """
     if not _TORCH_AVAILABLE:
         raise RuntimeError("PyTorch (torch) must be installed to create a DataLoader.")
 
     if collate_fn is None:
         collate_fn = collate_video_clips
 
+    sampler = None
+    if balanced_sampling and len(dataset) > 0:
+        from torch.utils.data import WeightedRandomSampler
+
+        sample_weights = dataset.compute_sample_weights()
+        sampler = WeightedRandomSampler(
+            weights=torch.as_tensor(sample_weights, dtype=torch.double),
+            num_samples=len(dataset),
+            replacement=True,
+        )
+
     return DataLoader(
         dataset,
         batch_size=batch_size,
-        shuffle=shuffle,
+        shuffle=shuffle if sampler is None else False,
+        sampler=sampler,
         num_workers=num_workers,
         pin_memory=pin_memory,
         drop_last=drop_last,

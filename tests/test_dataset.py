@@ -145,3 +145,24 @@ def test_missing_split_directory_raises_error(tmp_path: Path) -> None:
     non_existent = tmp_path / "does_not_exist"
     with pytest.raises(DatasetLoadError, match="does not exist"):
         AURAVideoDataset(non_existent, split="val")
+
+    existing_root = _create_synthetic_processed_dataset(tmp_path)
+    with pytest.raises(DatasetLoadError, match="val"):
+        AURAVideoDataset(existing_root, split="val")
+
+
+def test_class_weights_and_balanced_sampling(tmp_path: Path) -> None:
+    processed_dir = _create_synthetic_processed_dataset(tmp_path)
+    dataset = AURAVideoDataset(processed_dir, split="train", labels={"Normal": 0, "Violence": 1})
+
+    weights = dataset.compute_class_weights(method="balanced", smoothing=0.1)
+    assert len(weights) == 2
+    assert all(w > 0 for w in weights)
+
+    sample_weights = dataset.compute_sample_weights()
+    assert len(sample_weights) == len(dataset)
+
+    if HAS_TORCH:
+        dataloader = create_dataloader(dataset, batch_size=2, balanced_sampling=True)
+        batch = next(iter(dataloader))
+        assert tuple(batch["pixel_values"].shape) == (2, 4, 3, 10, 10)

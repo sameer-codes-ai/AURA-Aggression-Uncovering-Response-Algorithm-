@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 import json
 import logging
 from pathlib import Path
 import time
 from typing import Any, Callable
+from uuid import uuid4
 
 from aura.dataset import AURAVideoDataset, create_dataloader
+from aura.state import TrainingState, TrainingStateMachine
 
 LOGGER = logging.getLogger(__name__)
+PENDING_VALIDATION_CHECKPOINT = "pending-validation.pt"
 
 try:
     import torch
@@ -127,7 +130,12 @@ class CheckpointManager:
         }
 
         target_path = self.checkpoint_dir / filename
-        torch.save(checkpoint_data, target_path)
+        partial = target_path.with_name(f".{target_path.name}.{uuid4().hex}.partial")
+        try:
+            torch.save(checkpoint_data, partial)
+            partial.replace(target_path)
+        finally:
+            partial.unlink(missing_ok=True)
         LOGGER.info("Checkpoint saved to: %s", target_path)
         return target_path
 
@@ -147,7 +155,7 @@ class CheckpointManager:
         if not path.is_file():
             raise FileNotFoundError(f"Checkpoint file does not exist: {path}")
 
-        checkpoint = torch.load(path, map_location=device)
+        checkpoint = torch.load(path, map_location=device, weights_only=True)
 
         if hasattr(model, "model") and hasattr(model.model, "load_state_dict"):
             model.model.load_state_dict(checkpoint["model_state_dict"])
@@ -172,10 +180,11 @@ class MetricsSummary:
     accuracy: float
     total_samples: int
     duration_seconds: float
+    macro_f1: float = 0.0
 
 
 class MetricsTracker:
-    """Helper for accumulating running batch loss and accuracy metrics."""
+    """Helper for accumulating running batch loss, accuracy, and macro F1 metrics."""
 
     def __init__(self) -> None:
         self.reset()
@@ -185,6 +194,8 @@ class MetricsTracker:
         self.correct_predictions = 0
         self.total_samples = 0
         self.start_time = time.time()
+        self.all_preds: list[int] = []
+        self.all_labels: list[int] = []
 
     def update(self, loss: float, logits: Any, labels: Any) -> None:
         batch_size = len(labels)
@@ -194,17 +205,32 @@ class MetricsTracker:
         if _TORCH_AVAILABLE and isinstance(logits, torch.Tensor) and isinstance(labels, torch.Tensor):
             preds = torch.argmax(logits, dim=-1)
             self.correct_predictions += (preds == labels).sum().item()
+            self.all_preds.extend(preds.cpu().tolist())
+            self.all_labels.extend(labels.cpu().tolist())
         elif hasattr(logits, "argmax"):
             preds = logits.argmax(axis=-1)
             self.correct_predictions += int((preds == labels).sum())
+            self.all_preds.extend(list(preds))
+            self.all_labels.extend(list(labels))
+        elif isinstance(labels, (list, tuple)):
+            self.all_labels.extend(list(labels))
 
-    def get_summary(self) -> MetricsSummary:
+    def get_summary(self, *, include_f1: bool = True) -> MetricsSummary:
         if self.total_samples == 0:
-            return MetricsSummary(0.0, 0.0, 0, 0.0)
+            return MetricsSummary(0.0, 0.0, 0, 0.0, 0.0)
         avg_loss = self.total_loss / self.total_samples
         accuracy = self.correct_predictions / self.total_samples
         duration = time.time() - self.start_time
-        return MetricsSummary(avg_loss, accuracy, self.total_samples, duration)
+
+        macro_f1 = 0.0
+        if include_f1 and self.all_labels and self.all_preds:
+            try:
+                from sklearn.metrics import f1_score
+                macro_f1 = float(f1_score(self.all_labels, self.all_preds, average="macro", zero_division=0))
+            except Exception:
+                pass
+
+        return MetricsSummary(avg_loss, accuracy, self.total_samples, duration, macro_f1)
 
 
 class Trainer:
@@ -217,12 +243,17 @@ class Trainer:
         val_dataloader: DataLoader | None = None,
         optimizer: Any | None = None,
         scheduler: Any | None = None,
+        learning_rate: float = 5e-5,
+        weight_decay: float = 0.01,
         epochs: int = 10,
         device: str = "cpu",
         checkpoint_dir: str | Path = "checkpoints",
         log_dir: str | Path = "logs",
         early_stopping_patience: int = 3,
+        early_stopping_min_delta: float = 0.001,
         unfreeze_epoch: int | None = None,
+        monitor_metric: str = "val_f1",
+        dataset_fingerprint: str | None = None,
     ) -> None:
         self.model = model
         self.train_dataloader = train_dataloader
@@ -230,27 +261,139 @@ class Trainer:
         self.epochs = epochs
         self.device = torch.device(device) if _TORCH_AVAILABLE else "cpu"
         self.unfreeze_epoch = unfreeze_epoch
+        self.learning_rate = learning_rate
+        self.weight_decay = weight_decay
+        self.monitor_metric = monitor_metric
+        self.dataset_fingerprint = dataset_fingerprint
 
         self.checkpoint_manager = CheckpointManager(checkpoint_dir)
-        self.early_stopping = EarlyStopping(patience=early_stopping_patience, mode="min")
+        stopping_mode = "max" if monitor_metric in {"val_f1", "val_acc"} else "min"
+        self.early_stopping = EarlyStopping(
+            patience=early_stopping_patience, min_delta=early_stopping_min_delta, mode=stopping_mode
+        )
+        self.history: list[dict[str, Any]] = []
+        self.pending_validation: tuple[int, MetricsSummary] | None = None
+        self.best_loss = float("inf")
+        self.default_optimizer = optimizer is None
+        self.log_dir = Path(log_dir).resolve()
+        self.state_machine = TrainingStateMachine(
+            total_epochs=self.epochs,
+            unfreeze_epoch=self.unfreeze_epoch,
+        )
 
+        if _TORCH_AVAILABLE and hasattr(model, "to"):
+            model.to(self.device)
         if _TORCH_AVAILABLE and optimizer is None and hasattr(model, "parameters"):
             trainable_params = [p for p in model.parameters() if p.requires_grad]
-            self.optimizer = torch.optim.AdamW(trainable_params, lr=5e-5, weight_decay=0.01)
+            self.optimizer = torch.optim.AdamW(trainable_params, lr=learning_rate, weight_decay=weight_decay)
         else:
             self.optimizer = optimizer
 
         self.scheduler = scheduler
 
         if _TENSORBOARD_AVAILABLE:
-            log_path = Path(log_dir).resolve()
-            log_path.mkdir(parents=True, exist_ok=True)
-            self.writer: SummaryWriter | None = SummaryWriter(str(log_path))
+            self.log_dir.mkdir(parents=True, exist_ok=True)
+            self.writer: SummaryWriter | None = SummaryWriter(str(self.log_dir))
         else:
             self.writer = None
 
-        if _TORCH_AVAILABLE and hasattr(model, "to"):
-            model.to(self.device)
+    @property
+    def state(self) -> TrainingState:
+        """Return the current lifecycle state of the trainer."""
+        return self.state_machine.current_state
+
+    def get_state_snapshot(self) -> dict[str, Any]:
+        """Return a structured training state snapshot for DX, AX, and UI telemetry."""
+        return self.state_machine.get_snapshot()
+
+    def resume(self, path: str | Path) -> int:
+        """Restore optimizer, epoch and early-stopping state as well as the weights."""
+        checkpoint = self.checkpoint_manager.load_checkpoint(path, self.model, device=self.device)
+        epoch = int(checkpoint.get("epoch", 0))
+        state = (checkpoint.get("config") or {}).get("trainer")
+        params = dict(self.model.named_parameters())
+        saved_fingerprint = (state or {}).get("dataset_fingerprint")
+        if saved_fingerprint is not None and saved_fingerprint != self.dataset_fingerprint:
+            raise ValueError("Cannot resume with a different dataset split manifest.")
+        if not saved_fingerprint and self.dataset_fingerprint:
+            LOGGER.warning("Resuming a checkpoint with unknown split provenance; metrics are exploratory.")
+            self.dataset_fingerprint = None
+        if state is None:
+            LOGGER.warning("Legacy checkpoint: training history and early-stopping state are unavailable.")
+            if self.unfreeze_epoch is not None and epoch >= self.unfreeze_epoch:
+                self.model.unfreeze_backbone()
+            optimizer_names = [name for name, param in params.items() if param.requires_grad]
+        else:
+            if state["monitor_metric"] != self.monitor_metric:
+                raise ValueError("Cannot change the monitored metric when resuming training.")
+            if state["unfreeze_epoch"] != self.unfreeze_epoch:
+                raise ValueError("Cannot change the unfreeze epoch when resuming training.")
+            if state.get("has_validation", self.val_dataloader is not None) != (self.val_dataloader is not None):
+                raise ValueError("Cannot change validation mode when resuming training.")
+            trainable = set(state["trainable"])
+            for name, param in params.items():
+                param.requires_grad_(name in trainable)
+            optimizer_names = state.get("optimizer_names")
+            self.history = list(state["history"])
+            self.best_loss = state["best_loss"]
+            self.early_stopping.best_score = state["best_score"]
+            self.early_stopping.counter = state["stop_counter"]
+            self.state_machine.best_metric_value = state["best_score"]
+            if "cpu_rng_state" in state:
+                torch.set_rng_state(state["cpu_rng_state"].cpu())
+            if self.device.type == "cuda" and state.get("cuda_rng_states"):
+                torch.cuda.set_rng_state_all([item.cpu() for item in state["cuda_rng_states"]])
+
+        if self.optimizer is not None and checkpoint.get("optimizer_state_dict") is not None:
+            if self.default_optimizer and optimizer_names is not None:
+                self.optimizer.param_groups[0]["params"] = [params[name] for name in optimizer_names]
+            self.optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+        if self.scheduler is not None and checkpoint.get("scheduler_state_dict") is not None:
+            self.scheduler.load_state_dict(checkpoint["scheduler_state_dict"])
+        pending_summary = (checkpoint.get("config") or {}).get("pending_validation")
+        if pending_summary is not None:
+            if self.val_dataloader is None:
+                raise ValueError("This checkpoint requires a validation split.")
+            self.pending_validation = (epoch, MetricsSummary(**pending_summary))
+            return epoch
+        self.pending_validation = None
+        return epoch + 1
+
+    def _unfreeze(self) -> None:
+        if not hasattr(self.model, "unfreeze_backbone"):
+            return
+        self.model.unfreeze_backbone()
+        if self.optimizer is None:
+            return
+        known = {id(param) for group in self.optimizer.param_groups for param in group["params"]}
+        added = [param for param in self.model.parameters() if param.requires_grad and id(param) not in known]
+        if added:
+            if len(self.optimizer.param_groups) != 1:
+                raise ValueError("Automatic unfreezing requires a single optimizer parameter group.")
+            self.optimizer.param_groups[0]["params"].extend(added)
+
+    def _checkpoint_config(self) -> dict[str, Any]:
+        params = dict(self.model.named_parameters()) if hasattr(self.model, "named_parameters") else {}
+        names_by_id = {id(param): name for name, param in params.items()}
+        optimizer_names = (
+            [names_by_id[id(param)] for param in self.optimizer.param_groups[0]["params"]]
+            if self.optimizer is not None and self.default_optimizer else None
+        )
+        return {"trainer": {
+            "monitor_metric": self.monitor_metric,
+            "dataset_fingerprint": self.dataset_fingerprint,
+            "unfreeze_epoch": self.unfreeze_epoch,
+            "has_validation": self.val_dataloader is not None,
+            "trainable": [name for name, param in params.items() if param.requires_grad],
+            "optimizer_names": optimizer_names,
+            "best_loss": self.best_loss,
+            "best_score": self.early_stopping.best_score,
+            "stop_counter": self.early_stopping.counter,
+            "history": self.history,
+            "cpu_rng_state": torch.get_rng_state() if _TORCH_AVAILABLE else None,
+            "cuda_rng_states": torch.cuda.get_rng_state_all()
+            if _TORCH_AVAILABLE and self.device.type == "cuda" else None,
+        }}
 
     def train_epoch(self, epoch: int) -> MetricsSummary:
         """Run one training epoch."""
@@ -286,7 +429,7 @@ class Trainer:
             tracker.update(loss_val, logits, labels)
 
             if _TQDM_AVAILABLE and hasattr(dataloader_iter, "set_postfix"):
-                current_summary = tracker.get_summary()
+                current_summary = tracker.get_summary(include_f1=False)
                 dataloader_iter.set_postfix(
                     loss=f"{current_summary.loss:.4f}",
                     acc=f"{current_summary.accuracy:.4f}",
@@ -322,7 +465,7 @@ class Trainer:
                     tracker.update(loss_val, outputs["logits"], labels)
 
                     if _TQDM_AVAILABLE and hasattr(dataloader_iter, "set_postfix"):
-                        current_summary = tracker.get_summary()
+                        current_summary = tracker.get_summary(include_f1=False)
                         dataloader_iter.set_postfix(
                             val_loss=f"{current_summary.loss:.4f}",
                             val_acc=f"{current_summary.accuracy:.4f}",
@@ -333,77 +476,141 @@ class Trainer:
     def fit(self, start_epoch: int = 1) -> dict[str, Any]:
         """Execute full training and validation across epochs."""
         LOGGER.info("Starting VideoMAE training from epoch %d to %d on device: %s", start_epoch, self.epochs, self.device)
-        best_val_loss = float("inf")
-        history: list[dict[str, Any]] = []
-
-        for epoch in range(start_epoch, self.epochs + 1):
-            if self.unfreeze_epoch is not None and epoch == self.unfreeze_epoch:
-                LOGGER.info("Epoch %d: Unfreezing VideoMAE backbone for fine-tuning.", epoch)
-                if hasattr(self.model, "unfreeze_backbone"):
-                    self.model.unfreeze_backbone()
-                    # Re-initialize optimizer for all parameters
-                    if _TORCH_AVAILABLE and hasattr(self.model, "parameters"):
-                        self.optimizer = torch.optim.AdamW(
-                            [p for p in self.model.parameters() if p.requires_grad],
-                            lr=1e-5,
-                            weight_decay=0.01,
+        try:
+            if not 1 <= start_epoch <= self.epochs:
+                raise ValueError(f"No epochs to train: --epochs must be at least {start_epoch}.")
+            if self.pending_validation is not None and self.pending_validation[0] != start_epoch:
+                raise ValueError("The starting epoch must match the pending validation checkpoint.")
+            if self.unfreeze_epoch is not None and start_epoch > self.unfreeze_epoch:
+                self._unfreeze()
+            for epoch in range(start_epoch, self.epochs + 1):
+                self.state_machine.begin_epoch(epoch)
+                if self.pending_validation is not None:
+                    _, train_summary = self.pending_validation
+                    LOGGER.info("Resuming validation for epoch %d from the saved training pass.", epoch)
+                else:
+                    if self.unfreeze_epoch is not None and epoch == self.unfreeze_epoch:
+                        LOGGER.info("Epoch %d: Unfreezing VideoMAE backbone for fine-tuning.", epoch)
+                        self._unfreeze()
+                    train_summary = self.train_epoch(epoch)
+                    if self.val_dataloader is not None:
+                        self.checkpoint_manager.save_checkpoint(
+                            PENDING_VALIDATION_CHECKPOINT, self.model, self.optimizer, self.scheduler,
+                            epoch=epoch,
+                            extra_config={**self._checkpoint_config(),
+                                          "pending_validation": asdict(train_summary)},
                         )
 
-            train_summary = self.train_epoch(epoch)
-            val_summary = self.validate()
+                if self.val_dataloader is not None:
+                    self.state_machine.start_eval()
+                val_summary = self.validate()
 
-            metrics = {
-                "epoch": epoch,
-                "train_loss": train_summary.loss,
-                "train_acc": train_summary.accuracy,
-                "val_loss": val_summary.loss,
-                "val_acc": val_summary.accuracy,
-            }
-            history.append(metrics)
+                metrics = {
+                    "epoch": epoch,
+                    "train_loss": train_summary.loss,
+                    "train_acc": train_summary.accuracy,
+                    "train_f1": train_summary.macro_f1,
+                    "val_loss": val_summary.loss if self.val_dataloader is not None else None,
+                    "val_acc": val_summary.accuracy if self.val_dataloader is not None else None,
+                    "val_f1": val_summary.macro_f1 if self.val_dataloader is not None else None,
+                }
+                self.history.append(metrics)
 
-            LOGGER.info(
-                "Epoch [%d/%d] - Train Loss: %.4f, Train Acc: %.4f | Val Loss: %.4f, Val Acc: %.4f (%.1fs)",
-                epoch,
-                self.epochs,
-                train_summary.loss,
-                train_summary.accuracy,
-                val_summary.loss,
-                val_summary.accuracy,
-                train_summary.duration_seconds,
-            )
+                LOGGER.info(
+                    "Epoch [%d/%d] - Train Loss: %.4f, Acc: %.4f, Macro-F1: %.4f | Val Loss: %.4f, Acc: %.4f, Macro-F1: %.4f (%.1fs)",
+                    epoch,
+                    self.epochs,
+                    train_summary.loss,
+                    train_summary.accuracy,
+                    train_summary.macro_f1,
+                    val_summary.loss,
+                    val_summary.accuracy,
+                    val_summary.macro_f1,
+                    train_summary.duration_seconds,
+                )
 
-            if self.writer is not None:
-                self.writer.add_scalar("Loss/train", train_summary.loss, epoch)
-                self.writer.add_scalar("Accuracy/train", train_summary.accuracy, epoch)
-                self.writer.add_scalar("Loss/val", val_summary.loss, epoch)
-                self.writer.add_scalar("Accuracy/val", val_summary.accuracy, epoch)
+                if self.writer is not None:
+                    self.writer.add_scalar("Loss/train", train_summary.loss, epoch)
+                    self.writer.add_scalar("Accuracy/train", train_summary.accuracy, epoch)
+                    self.writer.add_scalar("F1_Macro/train", train_summary.macro_f1, epoch)
+                    if self.val_dataloader is not None:
+                        self.writer.add_scalar("Loss/val", val_summary.loss, epoch)
+                        self.writer.add_scalar("Accuracy/val", val_summary.accuracy, epoch)
+                        self.writer.add_scalar("F1_Macro/val", val_summary.macro_f1, epoch)
 
-            is_best = self.early_stopping.step(val_summary.loss)
-            if is_best:
-                best_val_loss = val_summary.loss
+                if self.val_dataloader is not None:
+                    monitor_val = (
+                        val_summary.macro_f1
+                        if self.monitor_metric == "val_f1"
+                        else (val_summary.accuracy if self.monitor_metric == "val_acc" else val_summary.loss)
+                    )
+                    is_best = self.early_stopping.step(monitor_val)
+                    if is_best:
+                        self.best_loss = val_summary.loss
+                        self.state_machine.start_checkpoint(is_best=True, metric=monitor_val)
+                        self.checkpoint_manager.save_checkpoint(
+                            "best.pt",
+                            self.model,
+                            self.optimizer,
+                            self.scheduler,
+                            epoch=epoch,
+                            metrics=metrics,
+                            extra_config=self._checkpoint_config(),
+                        )
+                    if self.early_stopping.should_stop:
+                        LOGGER.info("Early stopping triggered at epoch %d.", epoch)
+                else:
+                    if train_summary.loss < self.best_loss:
+                        self.best_loss = train_summary.loss
+                        self.state_machine.start_checkpoint(is_best=True, metric=train_summary.loss)
+                        self.checkpoint_manager.save_checkpoint(
+                            "best.pt",
+                            self.model,
+                            self.optimizer,
+                            self.scheduler,
+                            epoch=epoch,
+                            metrics=metrics,
+                            extra_config=self._checkpoint_config(),
+                        )
+
+                if self.state_machine.current_state != TrainingState.CHECKPOINTING:
+                    self.state_machine.start_checkpoint(
+                        is_best=False,
+                        metric=monitor_val if self.val_dataloader is not None else train_summary.loss,
+                    )
                 self.checkpoint_manager.save_checkpoint(
-                    "best.pt",
+                    "latest.pt",
                     self.model,
                     self.optimizer,
                     self.scheduler,
                     epoch=epoch,
                     metrics=metrics,
+                    extra_config=self._checkpoint_config(),
                 )
+                self.pending_validation = None
+                if self.val_dataloader is not None:
+                    pending_path = self.checkpoint_manager.checkpoint_dir / PENDING_VALIDATION_CHECKPOINT
+                    try:
+                        pending_path.unlink(missing_ok=True)
+                    except OSError as error:
+                        LOGGER.warning("Could not clear completed recovery checkpoint %s: %s", pending_path, error)
+                if self.val_dataloader is not None and self.early_stopping.should_stop:
+                    self.state_machine.trigger_early_stop(epoch=epoch, patience=self.early_stopping.patience)
+                    break
 
-            self.checkpoint_manager.save_checkpoint(
-                "latest.pt",
-                self.model,
-                self.optimizer,
-                self.scheduler,
-                epoch=epoch,
-                metrics=metrics,
-            )
+            if self.state_machine.current_state != TrainingState.EARLY_STOPPED:
+                self.state_machine.complete()
+        except Exception as error:
+            if self.state_machine.can_transition_to(TrainingState.FAILED):
+                self.state_machine.fail(str(error))
+            raise
+        finally:
+            if self.writer is not None:
+                self.writer.close()
 
-            if self.early_stopping.should_stop:
-                LOGGER.info("Early stopping triggered at epoch %d.", epoch)
-                break
-
-        if self.writer is not None:
-            self.writer.close()
-
-        return {"best_val_loss": best_val_loss, "history": history}
+        return {
+            "best_val_loss": self.best_loss if self.val_dataloader is not None else None,
+            "best_train_loss": self.best_loss if self.val_dataloader is None else None,
+            "history": self.history,
+            "state": self.state_machine.get_snapshot(),
+        }
