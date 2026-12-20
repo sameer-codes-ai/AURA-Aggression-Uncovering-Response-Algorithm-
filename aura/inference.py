@@ -160,6 +160,9 @@ class InferenceEngine:
         video_path: str | Path,
         output_path: str | Path | None = None,
         stride: int = 4,
+        *,
+        max_frames: int | None = None,
+        max_pixels: int | None = None,
     ) -> Path | None:
         """Process a video file with a sliding window, drawing annotations and FPS."""
         if not _OPENCV_AVAILABLE:
@@ -177,6 +180,8 @@ class InferenceEngine:
 
         cap = cv2.VideoCapture(str(vpath))
         if not cap.isOpened():
+            if max_frames is not None:
+                raise ValueError("Cannot decode this video. Try another file or codec.")
             raise RuntimeError(f"Could not open video file: {vpath}")
 
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
@@ -185,6 +190,8 @@ class InferenceEngine:
 
         writer = None
         try:
+            if max_pixels is not None and not 0 < width * height <= max_pixels:
+                raise ValueError("Use a video with a resolution of up to 1920 × 1080 pixels.")
             if out_file is not None:
                 writer = _open_video_writer(out_file, fps_video, (width, height))
         except Exception:
@@ -206,10 +213,17 @@ class InferenceEngine:
         )
 
         try:
+            if max_frames is not None and total_frames > max_frames:
+                raise ValueError(f"Video exceeds the demo limit of {max_frames} frames.")
             while True:
                 ret, frame = cap.read()
                 if not ret:
                     break
+
+                if max_frames is not None and frame_idx >= max_frames:
+                    raise ValueError(f"Video exceeds the demo limit of {max_frames} frames.")
+                if max_pixels is not None and frame.shape[:2] != (height, width):
+                    raise ValueError("Video dimensions must remain constant.")
 
                 buffer.append(frame.copy())
                 frame_idx += 1
@@ -235,6 +249,8 @@ class InferenceEngine:
                     pbar.set_postfix(pred=current_pred.class_name, conf=f"{current_pred.confidence * 100:.1f}%")
 
             if not buffer:
+                if max_frames is not None:
+                    raise ValueError("Video has no readable frames.")
                 raise RuntimeError(f"Video has no readable frames: {vpath}")
             if len(buffer) < self.clip_length:
                 current_pred = self.predict_clip(list(buffer))
@@ -334,24 +350,34 @@ class InferenceEngine:
             color = (0, 220, 0) if is_normal else (0, 0, 220)  # Green for normal, Red for anomaly/violence
             text_label = f"AURA: {pred.class_name.upper()} ({pred.confidence * 100:.1f}%)"
 
-        # Draw semi-transparent header overlay
+        # Fit two separate lines to the available image dimensions.
+        margin = max(3, min(15, w // 40, h // 20))
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        text_fps = f"Processing FPS: {fps:.1f}"
+        longest = max(cv2.getTextSize(text, font, 1.0, 1)[0][0]
+                      for text in (text_label, text_fps))
+        scale = max(0.1, min(0.85, (w - 2 * margin) / max(1, longest),
+                             h / 180.0))
+        thickness = 1 if scale < 0.65 else 2
+        (_, text_height), baseline = cv2.getTextSize(text_label, font, scale, thickness)
+        line_height = text_height + baseline + margin
+        header_height = min(h, 2 * line_height + margin)
         overlay = canvas.copy()
-        cv2.rectangle(overlay, (0, 0), (w, 60), (0, 0, 0), -1)
+        cv2.rectangle(overlay, (0, 0), (w, header_height), (0, 0, 0), -1)
         cv2.addWeighted(overlay, 0.6, canvas, 0.4, 0, canvas)
 
-        # Draw Label and Confidence
-        cv2.putText(canvas, text_label, (15, 38), cv2.FONT_HERSHEY_SIMPLEX, 0.85, color, 2, cv2.LINE_AA)
-
-        # Draw FPS counter
-        text_fps = f"FPS: {fps:.1f}"
-        cv2.putText(canvas, text_fps, (w - 140, 38), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2, cv2.LINE_AA)
+        cv2.putText(canvas, text_label, (margin, margin + text_height), font,
+                    scale, color, thickness, cv2.LINE_AA)
+        cv2.putText(canvas, text_fps, (margin, margin + text_height + line_height), font,
+                    scale, (255, 255, 255), thickness, cv2.LINE_AA)
 
         return canvas
 
 
 def _open_video_writer(path: Path, fps: float, size: tuple[int, int]) -> Any:
     path.parent.mkdir(parents=True, exist_ok=True)
-    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, size)
+    codec = "VP80" if path.suffix.lower() == ".webm" else "mp4v"
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*codec), fps, size)
     if not writer.isOpened():
         writer.release()
         raise RuntimeError(f"Could not open annotated video output: {path}")

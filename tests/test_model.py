@@ -56,6 +56,16 @@ def test_model_freezing_and_unfreezing_logic() -> None:
     assert trainable_frozen < total_after
 
 
+@pytest.mark.skipif(not HAS_DEPENDENCIES, reason="VideoMAE dependencies unavailable")
+def test_videomae_matches_saved_attention_layout() -> None:
+    """The epoch-19 state dict contains separate query, key and value biases."""
+    model = AURAVideoMAEClassifier(num_classes=12)
+    keys = model.model.state_dict()
+    for layer in range(2):
+        for projection in ("query", "key", "value"):
+            assert f"videomae.encoder.layer.{layer}.attention.attention.{projection}.bias" in keys
+
+
 def test_model_loss_computation_weighted_and_focal() -> None:
     if not HAS_DEPENDENCIES:
         pytest.skip("PyTorch or Transformers not installed in current environment.")

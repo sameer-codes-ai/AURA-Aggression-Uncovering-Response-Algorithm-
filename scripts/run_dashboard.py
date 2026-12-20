@@ -16,14 +16,22 @@ from aura.web.app import run_dashboard_server
 LOGGER = logging.getLogger(__name__)
 
 
+def default_checkpoint(root: Path) -> Path | None:
+    """Prefer the documented run, then the evaluated research checkpoint."""
+    for run in ("holdout", "holdout-seed42-retry"):
+        candidate = root / "checkpoints" / run / "best.pt"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build command-line parser for running the web dashboard."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--checkpoint",
         type=Path,
-        default=PROJECT_ROOT / "checkpoints" / "best.pt",
-        help="Path to trained model checkpoint file (.pt).",
+        help="Validation-selected checkpoint. Defaults to best.pt in holdout or holdout-seed42-retry.",
     )
     parser.add_argument(
         "--config",
@@ -51,6 +59,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Compute device (default: auto).",
     )
     parser.add_argument("--verbose", action="store_true", help="Enable verbose debug logging.")
+    parser.add_argument("--metrics", type=Path, help="Matching held-out metrics.json.")
+    parser.add_argument("--threads", type=int, default=4, help="PyTorch CPU threads (default: 4).")
     return parser
 
 
@@ -65,12 +75,25 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     try:
+        if args.threads < 1:
+            raise ValueError("--threads must be positive.")
+        if args.checkpoint is not None and not args.checkpoint.is_file():
+            raise ValueError(f"Checkpoint does not exist: {args.checkpoint}")
+        if not args.config.is_file():
+            raise ValueError(f"Dataset configuration does not exist: {args.config}")
+        checkpoint = args.checkpoint or default_checkpoint(PROJECT_ROOT)
+        if checkpoint is None:
+            LOGGER.warning("No checkpoint found. Only the research report is available.")
+        import torch
+
+        torch.set_num_threads(args.threads)
         run_dashboard_server(
             host=args.host,
             port=args.port,
-            checkpoint_path=args.checkpoint if args.checkpoint.is_file() else None,
-            config_path=args.config if args.config.is_file() else None,
+            checkpoint_path=checkpoint,
+            config_path=args.config,
             device=args.device,
+            metrics_path=args.metrics,
         )
         return 0
     except Exception as error:

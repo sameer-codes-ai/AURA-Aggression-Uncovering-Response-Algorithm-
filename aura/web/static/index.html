@@ -1,189 +1,212 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AURA — Real-Time Video Aggression & Anomaly Detection</title>
-  <!-- Google Fonts -->
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#0b0d10">
+  <title>AURA · Video analysis</title>
+  <link rel="icon" href="data:,">
+  <link rel="preload" href="/inter.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/styles.css">
+  <script defer src="/main.js"></script>
 </head>
 <body>
-  <!-- App Container -->
-  <div class="app-container">
-    
-    <!-- Top Navigation Bar -->
-    <header class="navbar">
-      <div class="brand">
-        <div class="logo-icon">⚡</div>
-        <div class="brand-text">
-          <span class="brand-name">AURA</span>
-          <span class="brand-subtitle">Aggression Uncovering Response Algorithm</span>
-        </div>
-      </div>
-
-      <nav class="nav-tabs">
-        <button class="nav-btn active" data-tab="live">Live Stream</button>
-        <button class="nav-btn" data-tab="upload">Video Analysis</button>
-        <button class="nav-btn" data-tab="analytics">Model Analytics</button>
+  <svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true">
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M5 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM17 10l5-3v10l-5-3"/></symbol>
+    <symbol id="i-film" viewBox="0 0 24 24"><path d="M4 3h16a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM7 3v18M17 3v18M3 8h4m10 0h4M3 16h4m10 0h4M7 12h10"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18M8 16v-5m5 5V5m5 11V8"/></symbol>
+    <symbol id="i-help" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9a3 3 0 1 1 5 2c-1 .7-2 1-2 3m0 3h.01"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 14v5q0 2 2 2h12q2 0 2-2v-5"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 3v13m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M3 9V4q0-1 1-1h5M15 3h5q1 0 1 1v5M21 15v5q0 1-1 1h-5M9 21H4q-1 0-1-1v-5"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5ZM2 12l10 5 10-5M2 17l10 5 10-5"/></symbol>
+    <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></symbol>
+    <symbol id="i-chip" viewBox="0 0 24 24"><path d="M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3m-6 14v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></symbol>
+    <symbol id="i-timer" viewBox="0 0 24 24"><path d="M20 14a8 8 0 1 1-16 0 8 8 0 1 1 16 0M12 14l3-3M10 2h4M18 8l2-2"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 11v5m0-9v.2"/></symbol>
+    <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><path d="M5 5h14v14H5z"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 2 8 3v6q0 7-8 11-8-4-8-11V5ZM9 12l2 2 4-5"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2"/></symbol>
+    <symbol id="i-focus" viewBox="0 0 24 24"><path d="M3 9V4q0-1 1-1h5M15 3h5q1 0 1 1v5M21 15v5q0 1-1 1h-5M9 21H4q-1 0-1-1v-5M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0"/></symbol>
+    <symbol id="i-signal" viewBox="0 0 24 24"><path d="M4 18v-2m5 2v-6m5 6V8m5 10V4"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></symbol>
+  </svg>
+  <header>
+    <div class="wrap mast">
+      <div class="brand"><svg class="logo" viewBox="0 0 42 36" fill="currentColor" aria-hidden="true"><path d="M0 34 17 4q4-7 8 0l17 30h-8L21 11 8 34Z"/><path d="m13 34 8-14 8 14Z" opacity=".72"/></svg><b>AURA</b></div>
+      <nav aria-label="Workspace">
+        <button data-page="live" aria-controls="live" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg>Live monitor</button>
+        <button data-page="upload" aria-controls="upload" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-film"/></svg>Video analysis</button>
+        <button data-page="analytics" aria-controls="analytics" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg>Model analytics</button>
       </nav>
-
-      <div class="status-indicator">
-        <span class="status-dot online"></span>
-        <span id="system-status-text">System Ready</span>
+      <div class="system">
+        <span class="status"><i class="dot"></i><span role="status" id="system-status-text">Connecting</span></span>
+        <span class="device" id="device">—</span>
+        <button class="tool" id="help" title="Help and privacy" aria-label="Help and privacy"><svg class="icon" aria-hidden="true"><use href="#i-help"/></svg></button>
       </div>
-    </header>
-
-    <!-- Main Content Area -->
-    <main class="main-content">
-
-      <!-- TAB 1: LIVE STREAM -->
-      <section id="tab-live" class="tab-pane active">
-        <div class="grid-2col">
-          <!-- Video Stream Card -->
-          <div class="glass-card video-card">
-            <div class="card-header">
-              <h2>Live Camera Feed</h2>
-              <div class="badge badge-normal" id="live-threat-badge">STATUS: STANDBY</div>
-            </div>
-            
-            <div class="video-container">
-              <video id="webcam-video" autoplay playsinline muted></video>
-              <canvas id="annotation-canvas"></canvas>
-              <div class="video-overlay-info">
-                <span id="fps-counter">Sample FPS: --</span>
-                <span id="confidence-meter">Confidence: --</span>
-              </div>
-            </div>
-
-            <div class="controls-row">
-              <button class="btn btn-primary" id="btn-toggle-cam">Start Camera</button>
-              <select id="camera-select" class="select-input">
-                <option value="0">Default Camera (0)</option>
-              </select>
+    </div>
+  </header>
+  <main class="wrap">
+    <div id="alert" class="notice" role="alert" hidden>
+      <svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><span id="model-note"></span><button class="link" id="retry">Retry</button>
+    </div>
+    <section id="live" aria-labelledby="live-title">
+      <div class="intro">
+        <div><h1 id="live-title">Live monitor</h1><p>Classify motion from your camera using VideoMAE.</p></div>
+        <div class="actions"><button id="to-upload" class="btn secondary"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>Upload video</button>
+          <button class="btn primary" id="btn-toggle-cam" disabled><svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg>Start camera</button></div>
+      </div>
+      <div class="split">
+        <article class="card camera-panel">
+          <div class="viewport" id="viewport">
+            <img src="/standby.webp" alt="Standby illustration of a person in motion" id="standby">
+            <video id="webcam-video" autoplay playsinline muted hidden></video>
+            <div class="overlay">
+              <span class="badge"><i class="dot"></i><span id="camera-state">Standby</span></span>
+              <button class="tool" id="expand" title="Toggle full screen" aria-label="Toggle full screen"><svg class="icon" aria-hidden="true"><use href="#i-expand"/></svg></button>
+              <div class="source"><svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg><span id="source-name">Camera off</span></div>
+              <time id="duration">00:00:00</time>
             </div>
           </div>
-
-          <!-- Real-Time Metrics & Event Log -->
-          <div class="side-panel">
-            <!-- Threat Meter Card -->
-            <div class="glass-card threat-meter-card">
-              <h3>Live Threat Assessment</h3>
-              <div class="gauge-container">
-                <div class="gauge-bar">
-                  <div class="gauge-fill" id="gauge-fill" style="width: 0%;"></div>
-                </div>
-                <div class="gauge-labels">
-                  <span>Normal</span>
-                  <span id="predicted-class-name">--</span>
-                  <span>Anomaly</span>
-                </div>
-              </div>
+          <div class="strip">
+            <span><svg class="icon" aria-hidden="true"><use href="#i-signal"/></svg><span>Sample rate</span><b id="fps-counter">— fps</b></span>
+            <span><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg><span>Frames</span><b id="frames">—</b></span>
+            <span><svg class="icon" aria-hidden="true"><use href="#i-timer"/></svg><span>Latency</span><b id="latency">— ms</b></span>
+          </div>
+          <p class="notice" id="camera-error" role="alert" hidden></p>
+        </article>
+        <article class="card prediction">
+          <div class="card-head">
+            <h2><svg class="icon" aria-hidden="true"><use href="#i-pulse"/></svg>Live prediction</h2>
+            <button class="tool" id="explain" title="How predictions work" aria-label="How predictions work"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg></button>
+          </div>
+          <div class="meter">
+            <div class="gauge">
+              <svg viewBox="0 0 240 132" aria-hidden="true">
+                <path class="dial" d="M 14 120 A106 106 0 0 1 226 120" pathLength="100"/>
+                <path id="confidence-arc" d="M 14 120 A106 106 0 0 1 226 120" pathLength="100" stroke-dasharray="0 100"/>
+                <g id="ticks"></g>
+              </svg>
+              <div class="reading"><strong id="confidence">—</strong><span>%</span><p>Confidence</p></div>
+              <span class="zero">0</span><span class="max">100</span>
             </div>
+            <strong id="prediction" aria-live="polite">Awaiting input</strong>
+          </div>
+          <div class="ranking">
+            <div class="row"><h3 id="score-heading">Class scores</h3><button class="link" id="all-live">View all <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button></div>
+            <div class="scores" id="live-scores"></div>
+          </div>
+        </article>
+        <article class="card events" id="activity">
+          <div class="card-head">
+            <h2><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg>Session activity <span id="count">0</span></h2>
+            <div class="tools"><button class="tool" id="export-log" title="Download activity log" aria-label="Download activity log"><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></button><button class="tool" id="clear" title="Clear activity log" aria-label="Clear activity log"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg></button></div>
+          </div>
+          <ol id="log" aria-label="Session activity"></ol>
+          <p class="muted empty" id="no-events">New events will appear here.</p>
+        </article>
+        <article class="card model">
+          <div class="card-head"><h2><svg class="icon" aria-hidden="true"><use href="#i-chip"/></svg>Model details</h2><button id="details" class="link">Analytics <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button></div>
+          <dl>
+            <div><dt>Architecture</dt><dd>VideoMAE Base</dd></div>
+            <div><dt>Checkpoint</dt><dd id="epoch">—</dd></div>
+            <div><dt>Input</dt><dd id="shape">—</dd></div>
+            <div><dt>Classes</dt><dd id="classes">—</dd></div>
+          </dl>
+        </article>
+      </div>
+    </section>
 
-            <!-- Activity Event Log Card -->
-            <div class="glass-card log-card">
-              <h3>Real-Time Event Log</h3>
-              <div class="log-feed" id="event-log-feed">
-                <div class="log-item info">
-                  <span class="time">00:00:00</span>
-                  <span class="msg">AURA Monitoring System initialized.</span>
-                </div>
-              </div>
+    <section id="upload" aria-labelledby="upload-title" hidden>
+      <div class="intro">
+        <div><h1 id="upload-title">Video analysis</h1><p>Analyze a local video and download an annotated copy.</p></div>
+        <div class="actions"><button class="btn secondary" id="to-camera"><svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg>Live monitor</button></div>
+      </div>
+      <div class="split">
+        <article class="card file-card">
+          <div id="picker">
+            <button class="drop" id="drop-zone" disabled>
+              <span class="file-icon"><svg class="icon" aria-hidden="true"><use href="#i-film"/></svg></span>
+              <strong>Drop a video here</strong>
+              <span>MP4, MOV, WebM, AVI, MKV or MPEG</span>
+              <span class="btn primary"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>Choose video</span>
+            </button>
+            <div class="strip limits"><span>64 MB max</span><span>600 frames max</span><span>Up to 1080p</span></div>
+          </div>
+          <input type="file" id="file-input" accept=".mp4,.avi,.mov,.mkv,.webm,.mpeg,.mpg" hidden disabled>
+          <div id="processing" class="busy" hidden>
+            <div class="spinner"></div><h2>Analyzing video</h2>
+            <p id="processing-time"></p><p>Long clips can take several minutes on CPU.</p>
+          </div>
+          <div id="result" hidden>
+            <video id="annotated-result-video" controls playsinline></video>
+            <div class="row result-actions">
+              <button id="again" class="btn secondary"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>New video</button>
+              <a id="download-annotated-video" class="btn primary" download><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>Download annotated video</a>
             </div>
           </div>
-        </div>
-      </section>
-
-      <!-- TAB 2: VIDEO ANALYSIS UPLOAD -->
-      <section id="tab-upload" class="tab-pane">
-        <div class="grid-2col">
-          <!-- Upload Drop Zone Card -->
-          <div class="glass-card upload-card">
-            <h2>Analyze Video File</h2>
-            <p>Upload a video clip (MP4, AVI, MKV) for automated 16-frame VideoMAE classification.</p>
-            
-            <div class="drop-zone" id="drop-zone">
-              <div class="drop-icon">📁</div>
-              <p class="drop-text">Drag & drop your video file here, or <span class="browse-link">browse files</span></p>
-              <input type="file" id="file-input" accept="video/*" hidden />
-            </div>
-
-            <div class="file-progress-container hidden" id="file-progress-container">
-              <div class="file-info">
-                <span id="upload-filename">sample_video.mp4</span>
-                <span id="upload-status-text">Processing...</span>
-              </div>
-              <div class="progress-bar">
-                <div class="progress-fill" id="upload-progress-fill"></div>
-              </div>
+          <div id="file-status" role="status" hidden><strong id="upload-filename"></strong><span id="upload-status-text"></span></div>
+        </article>
+        <article class="card file-result">
+          <div class="card-head"><h2><svg class="icon" aria-hidden="true"><use href="#i-focus"/></svg>Analysis results</h2></div>
+          <div id="file-empty" class="empty">
+            <svg class="icon" aria-hidden="true"><use href="#i-pulse"/></svg><h3>Waiting for video</h3><p>See the final window’s prediction, confidence and class scores here.</p>
+          </div>
+          <div id="file-summary" hidden>
+            <div class="result-name"><p>Final analyzed window</p><div class="row"><strong id="res-pred-label"></strong><b id="res-pred-conf"></b></div></div>
+            <div class="ranking">
+              <div class="row"><h3>Top class scores</h3><button class="link" id="all-upload">View all <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button></div>
+              <div class="scores" id="file-scores"></div>
             </div>
           </div>
+        </article>
+      </div>
+      <p class="note"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span>The server deletes the original upload after processing. Annotated files stay in <code>outputs/web_uploads/</code> until you remove them.</span></p>
+    </section>
 
-          <!-- Result Preview Card -->
-          <div class="glass-card result-card">
-            <h2>Analysis Results</h2>
-            <div class="result-placeholder" id="result-placeholder">
-              <p>Upload a video to view prediction analysis and annotated clip playback.</p>
-            </div>
-            
-            <div class="result-content hidden" id="result-content">
-              <div class="prediction-summary-box">
-                <div class="pred-label-title" id="res-pred-label">VIOLENCE</div>
-                <div class="pred-confidence" id="res-pred-conf">98.4% Confidence</div>
-              </div>
-              
-              <div class="annotated-video-player">
-                <video id="annotated-result-video" controls></video>
-              </div>
-            </div>
+    <section id="analytics" aria-labelledby="analytics-title" hidden>
+      <div class="intro">
+        <div><h1 id="analytics-title">Model analytics</h1><p>Held-out test results for the loaded checkpoint.</p></div>
+        <div class="actions"><a class="btn secondary" href="/research.html" target="_blank" rel="noopener">Epoch 19 report <svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a><a class="btn primary" href="/api/metrics" id="download-report" download="aura-metrics.json" hidden><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>Save metrics</a></div>
+      </div>
+      <article class="card empty" id="report-empty">Checking for a matching test report…</article>
+      <div id="report" hidden>
+        <div id="metrics"></div>
+        <div class="notice" id="baseline"></div>
+        <article class="card breakdown">
+          <div class="card-head"><h2><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg>Class performance</h2>
+            <label class="select">Sort by <select id="sort"><option value="total">Test clips</option><option value="f1">F1 score</option><option value="recall">Recall</option><option value="name">Name</option></select></label>
           </div>
-        </div>
-      </section>
-
-      <!-- TAB 3: MODEL ANALYTICS -->
-      <section id="tab-analytics" class="tab-pane">
-        <div class="glass-card analytics-card">
-          <h2>Evaluation & Performance Metrics</h2>
-          <p>Quantitative evaluation summary generated by <code>scripts/evaluate.py</code>.</p>
-          
-          <div class="metrics-grid" id="metrics-grid">
-            <div class="metric-box">
-              <div class="metric-value" id="val-accuracy">--</div>
-              <div class="metric-label">Accuracy</div>
-            </div>
-            <div class="metric-box">
-              <div class="metric-value" id="val-precision">--</div>
-              <div class="metric-label">Precision (Macro)</div>
-            </div>
-            <div class="metric-box">
-              <div class="metric-value" id="val-recall">--</div>
-              <div class="metric-label">Recall (Macro)</div>
-            </div>
-            <div class="metric-box">
-              <div class="metric-value" id="val-f1">--</div>
-              <div class="metric-label">F1 Score (Macro)</div>
-            </div>
+          <div class="scroll">
+            <table><thead><tr><th>Class</th><th>F1 score</th><th>Precision</th><th>Recall</th><th>Correct</th><th>Test clips</th></tr></thead><tbody id="class-rows"></tbody></table>
           </div>
-
-          <div class="report-text-container">
-            <h3>Classification Report</h3>
-            <pre class="report-code" id="report-code-block">Loading evaluation report...</pre>
-          </div>
-        </div>
-      </section>
-
-    </main>
-
-    <!-- Footer -->
-    <footer class="footer">
-      <span>AURA Research System — Powered by VideoMAE & PyTorch</span>
-    </footer>
-
-  </div>
-
-  <script src="main.js"></script>
+        </article>
+        <p class="note"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><span>Macro scores weight each class equally. A class with few test clips can have a very uncertain score.</span></p>
+      </div>
+    </section>
+    <footer><span><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>Local processing</span><span>Research preview · Predictions may miss events or give false alarms.</span><a href="/research.html" target="_blank" rel="noopener">Research report <svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></footer>
+  </main>
+  <dialog id="modal" aria-labelledby="modal-title">
+    <div class="card-head"><h2 id="modal-title"></h2><button class="tool" id="close" title="Close dialog" aria-label="Close dialog"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+    <div id="modal-scores" class="scores"></div>
+    <div id="guide">
+      <h3>Camera and privacy</h3>
+      <p>Start camera requests video only. Frames go to your local AURA server for classification. The camera stops when you change views or hide this page.</p>
+      <h3>Reading a prediction</h3>
+      <p>The highest class score is the prediction. Confidence shows the model’s score for that class, not a measured risk. Class scores are rounded and can change between windows.</p>
+      <h3>Processing speed</h3>
+      <p>Sample rate counts frames collected each second. Latency measures one model pass. On CPU, predictions may take several seconds.</p>
+      <h3>Research use</h3>
+      <p>Use trusted videos only. Check predictions manually. Avoid automated alerts and enforcement decisions.</p>
+      <a class="btn secondary" href="/research.html" target="_blank" rel="noopener">Epoch 19 report <svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a>
+    </div>
+  </dialog>
 </body>
 </html>

@@ -1,393 +1,421 @@
-// AURA Web Dashboard Interactive Logic with Explicit State Machines
+"use strict";
 
-// Client-Side State Definitions
-const UploadState = {
-  IDLE: "idle",
-  DRAGGING: "dragging",
-  UPLOADING: "uploading",
-  INFERRING: "inferring",
-  COMPLETED: "completed",
-  FAILED: "failed",
-};
+const $ = id => document.getElementById(id);
+const icon = name => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+const pct = n => (n * 100).toFixed(1) + "%";
+const tones = ["#50e5c0", "#ff838e", "#a69bff", "#ffc16e", "#78b8ff", "#e78aea",
+  "#78d5fc", "#ff9368", "#e8db76", "#f99ebd", "#92c88c", "#c09cf4"];
+let model = null;
+let camera = null;
+let pendingClip = null;
+let requesting = false;
+let uploading = false;
+let liveResult = null;
+let fileResult = null;
+let report = null;
+let scoreSource = null;
+const events = [];
 
-const WebcamState = {
-  DISCONNECTED: "disconnected",
-  REQUESTING: "requesting",
-  STREAMING: "streaming",
-  ERROR: "error",
-};
+function element(tag, text, className) {
+  const el = document.createElement(tag);
+  if (text !== undefined) el.textContent = text;
+  if (className) el.className = className;
+  return el;
+}
 
-// Global state trackers
-let currentUploadState = UploadState.IDLE;
-let currentWebcamState = WebcamState.DISCONNECTED;
-let webcamStream = null;
-let webcamTimer = null;
-let webcamRequest = null;
-let inferenceSettings = null;
+function elapsed(started) {
+  const t = Math.floor((performance.now() - started) / 1000);
+  return [Math.floor(t / 3600), Math.floor(t / 60) % 60, t % 60]
+    .map(n => String(n).padStart(2, "0")).join(":");
+}
 
-document.addEventListener("DOMContentLoaded", () => {
-  initTabs();
-  initStatusCheck();
-  initWebcamControls();
-  initFileUpload();
-  fetchAnalytics();
+async function api(path, options) {
+  const response = await fetch("/api/" + path, options);
+  const data = await response.json();
+  if (!response.ok || data.error) throw new Error(data.error || "Request failed.");
+  return data;
+}
+
+function navigate(page) {
+  if (page !== "live") stopCamera();
+  if (page !== "upload") $("annotated-result-video").pause();
+  for (const button of document.querySelectorAll("[data-page]")) {
+    const active = button.dataset.page === page;
+    $(button.dataset.page).hidden = !active;
+    button.setAttribute("aria-pressed", String(active));
+  }
+  if (page === "analytics") loadMetrics();
+  window.scrollTo(0, 0);
+}
+
+document.querySelectorAll("[data-page]").forEach(button => {
+  button.onclick = () => navigate(button.dataset.page);
 });
+$("to-upload").onclick = () => navigate("upload");
+$("to-camera").onclick = () => navigate("live");
+$("details").onclick = () => navigate("analytics");
 
-// Tab Navigation
-function initTabs() {
-  const buttons = document.querySelectorAll(".nav-btn");
-  const panes = document.querySelectorAll(".tab-pane");
-
-  buttons.forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const tabId = btn.getAttribute("data-tab");
-
-      buttons.forEach((b) => b.classList.remove("active"));
-      panes.forEach((p) => p.classList.remove("active"));
-
-      btn.classList.add("active");
-      const targetPane = document.getElementById(`tab-${tabId}`);
-      if (targetPane) targetPane.classList.add("active");
-    });
-  });
+function updateControls() {
+  $("btn-toggle-cam").disabled = !model || uploading || requesting;
+  $("file-input").disabled = $("drop-zone").disabled = !model || uploading;
+  $("btn-toggle-cam").classList.toggle("danger", !!camera);
+  $("btn-toggle-cam").classList.toggle("primary", !camera);
+  $("btn-toggle-cam").innerHTML = camera ? icon("stop") + "Stop camera" :
+    icon("camera") + (requesting ? "Connecting…" : uploading ? "Video busy" : "Start camera");
 }
 
-// System Status Check & Polling
-function initStatusCheck() {
-  fetch("/api/status")
-    .then((res) => res.json())
-    .then((data) => {
-      const statusText = document.getElementById("system-status-text");
-      const statusDot = document.querySelector(".status-indicator .status-dot");
+async function connect() {
+  $("retry").disabled = true;
+  try {
+    const data = await api("status");
+    if (data.status !== "online") throw new Error("Offline");
+    model = data.model_loaded ? data : null;
+    $("device").textContent = data.device?.toUpperCase() || "—";
+    $("epoch").textContent = model?.epoch ? "Epoch " + model.epoch : model ? "Custom" : "Unavailable";
+    $("shape").textContent = model ? `${model.clip_length} × ${model.image_size} × ${model.image_size}` : "—";
+    $("classes").textContent = data.labels?.length || "—";
+    $("system-status-text").textContent = model ? "Model ready" : "Model unavailable";
+    if (model) {
+      logEvent("check", "VideoMAE loaded on " + $("device").textContent);
+      logEvent("camera", "Camera on standby", "quiet");
+    } else {
+      $("model-note").textContent = "Predictions need a trained checkpoint. Restart with --checkpoint or open the research report below.";
+      logEvent("info", "No model loaded", "error");
+    }
+    renderLive(null);
+  } catch {
+    model = null;
+    $("system-status-text").textContent = "Offline";
+    $("model-note").textContent = "The local server is unavailable. Restart it and try again.";
+  } finally {
+    document.body.classList.toggle("ready", !!model);
+    $("alert").hidden = !!model;
+    $("retry").disabled = false;
+    updateControls();
+    if (!$("analytics").hidden) loadMetrics();
+  }
+}
+$("retry").onclick = connect;
 
-      if (data.status === "online") {
-        inferenceSettings = data.model_loaded ? data : null;
-        if (data.model_loaded) {
-          statusText.textContent = `Model Ready (${data.device.toUpperCase()})`;
-          if (statusDot) statusDot.className = "status-dot online";
-        } else {
-          statusText.textContent = "Server Online (No Checkpoint)";
-          if (statusDot) statusDot.className = "status-dot online";
-        }
-      }
-    })
-    .catch(() => {
-      const statusText = document.getElementById("system-status-text");
-      const statusDot = document.querySelector(".status-indicator .status-dot");
-      if (statusText) statusText.textContent = "Server Offline";
-      if (statusDot) statusDot.className = "status-dot offline";
-    });
+function logEvent(symbol, message, style = "") {
+  const time = new Date().toLocaleTimeString("en-GB", {hour12: false});
+  events.unshift({time, message});
+  const li = element("li", undefined, style);
+  li.innerHTML = icon(symbol);
+  li.append(element("span", message), element("span", time, "event-time"));
+  $("log").prepend(li);
+  if (events.length > 100) {
+    events.pop();
+    $("log").lastElementChild.remove();
+  }
+  updateLog();
+}
+function updateLog() {
+  $("count").textContent = events.length;
+  $("no-events").hidden = events.length > 0;
+  $("export-log").disabled = $("clear").disabled = !events.length;
+}
+$("clear").onclick = () => {
+  events.length = 0;
+  $("log").replaceChildren();
+  updateLog();
+};
+$("export-log").onclick = () => {
+  const link = element("a");
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(events, null, 2)], {type:"application/json"}));
+  link.download = "aura-session.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+};
+
+function bar(value, tone) {
+  const track = element("span", undefined, "bar");
+  track.style.setProperty("--value", pct(value));
+  if (tone) track.style.setProperty("--tone", tone);
+  track.append(element("i"));
+  return track;
+}
+function scores(target, result, limit) {
+  const entries = result ? Object.entries(result.probabilities).sort((a,b) => b[1]-a[1])
+    : (model?.labels || []).map(name => [name, null]);
+  target.replaceChildren();
+  for (const [name, value] of entries.slice(0, limit)) {
+    const row = element("div", undefined, "score");
+    const index = model?.labels?.indexOf(name) ?? -1;
+    row.style.setProperty("--tone", tones[Math.max(0, index) % tones.length]);
+    row.append(element("span", name), bar(value ?? 0), element("b", value === null ? "—" : pct(value)));
+    target.append(row);
+  }
+  if (!entries.length) target.append(element("p", "No class scores available."));
+}
+function openModal(source) {
+  scoreSource = source;
+  $("modal-title").textContent = source ? "All class scores" : "Using AURA";
+  $("guide").hidden = !!source;
+  $("modal-scores").hidden = !source;
+  if (source) scores($("modal-scores"), source === "live" ? liveResult : fileResult);
+  $("modal").showModal();
+}
+$("modal").onclose = () => { scoreSource = null; };
+$("all-live").onclick = () => openModal("live");
+$("all-upload").onclick = () => openModal("upload");
+$("help").onclick = $("explain").onclick = () => openModal(null);
+$("close").onclick = () => $("modal").close();
+
+// A tick every two percentage points, with major ticks every ten.
+for (let n=0; n<=50; n++) {
+  const tick = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  tick.setAttribute("d", n%5 ? "M26 120h3" : "M26 120h7");
+  tick.setAttribute("transform", `rotate(${n*3.6} 120 120)`);
+  $("ticks").append(tick);
 }
 
-// Webcam Explicit State Transition Handler
-function setWebcamState(nextState, context = {}) {
-  const toggleBtn = document.getElementById("btn-toggle-cam");
-  const threatBadge = document.getElementById("live-threat-badge");
-  currentWebcamState = nextState;
-
-  switch (nextState) {
-    case WebcamState.DISCONNECTED:
-      toggleBtn.disabled = false;
-      toggleBtn.textContent = "Start Camera";
-      threatBadge.textContent = "STATUS: STANDBY";
-      threatBadge.className = "badge badge-normal";
-      logEvent("Camera stream stopped.", "info");
-      break;
-
-    case WebcamState.REQUESTING:
-      toggleBtn.disabled = true;
-      toggleBtn.textContent = "Requesting Access...";
-      threatBadge.textContent = "INITIALIZING FEED...";
-      threatBadge.className = "badge badge-normal";
-      logEvent("Requesting webcam device permissions...", "info");
-      break;
-
-    case WebcamState.STREAMING:
-      toggleBtn.disabled = false;
-      toggleBtn.textContent = "Stop Camera";
-      threatBadge.textContent = inferenceSettings ? "BUFFERING FRAMES" : "CAMERA PREVIEW ONLY";
-      threatBadge.className = "badge badge-normal";
-      logEvent("Camera stream started.", "info");
-      break;
-
-    case WebcamState.ERROR:
-      toggleBtn.disabled = false;
-      toggleBtn.textContent = "Start Camera";
-      threatBadge.textContent = "FEED ERROR";
-      threatBadge.className = "badge badge-threat";
-      logEvent(`Camera error: ${context.message || "Failed to initialize device"}`, "danger");
-      break;
+function renderLive(result, label = "Awaiting input") {
+  liveResult = result;
+  $("prediction").textContent = result?.class_name ?? label;
+  $("prediction").parentElement.classList.toggle("has-result", !!result);
+  $("confidence").textContent = result ? (100*result.confidence).toFixed(1) : "—";
+  $("confidence-arc").setAttribute("stroke-dasharray", (result?.confidence ?? 0)*100 + " 100");
+  $("latency").textContent = result ? Math.round(result.latency_ms) + " ms" : "— ms";
+  $("score-heading").textContent = result ? "Top class scores" : "Class scores";
+  scores($("live-scores"), result, 4);
+  if (scoreSource === "live") scores($("modal-scores"), result);
+  if (!camera) {
+    $("frames").textContent = model ? "0 / " + model.clip_length : "—";
+    $("fps-counter").textContent = "— fps";
+    $("duration").textContent = "00:00:00";
   }
 }
 
-// Live Webcam Controls
-function initWebcamControls() {
-  const toggleBtn = document.getElementById("btn-toggle-cam");
-  const videoElem = document.getElementById("webcam-video");
-
-  toggleBtn.addEventListener("click", () => {
-    if (webcamStream) {
-      clearInterval(webcamTimer);
-      if (webcamRequest) webcamRequest.abort();
-      webcamStream.getTracks().forEach((track) => track.stop());
-      webcamStream = null;
-      videoElem.srcObject = null;
-      document.getElementById("fps-counter").textContent = "Sample FPS: --";
-      document.getElementById("confidence-meter").textContent = "Confidence: --";
-      document.getElementById("predicted-class-name").textContent = "--";
-      document.getElementById("gauge-fill").style.width = "0%";
-      setWebcamState(WebcamState.DISCONNECTED);
-    } else {
-      // Request webcam access
-      setWebcamState(WebcamState.REQUESTING);
-      navigator.mediaDevices
-        .getUserMedia({ video: true, audio: false })
-        .then((mediaStream) => {
-          webcamStream = mediaStream;
-          videoElem.srcObject = mediaStream;
-          setWebcamState(WebcamState.STREAMING);
-          if (inferenceSettings) startWebcamInference(videoElem, mediaStream, inferenceSettings);
-        })
-        .catch((err) => {
-          setWebcamState(WebcamState.ERROR, { message: err.message });
-        });
-    }
-  });
+const video = $("webcam-video");
+function cameraError(message) {
+  $("camera-error").hidden = false;
+  $("camera-error").textContent = message;
+  logEvent("info", message, "error");
 }
+function stopCamera() {
+  if (!camera && !requesting) return;
+  const session = camera;
+  camera = null;
+  requesting = false;
+  if (session) {
+    clearInterval(session.timer);
+    session.stream.getTracks().forEach(track => track.stop());
+  }
+  video.srcObject = null;
+  video.hidden = true;
+  $("standby").hidden = false;
+  $("viewport").classList.remove("streaming");
+  $("camera-state").textContent = "Standby";
+  $("source-name").textContent = "Camera off";
+  renderLive(null);
+  updateControls();
+  logEvent("camera", "Camera stopped", "quiet");
+}
+async function startCamera() {
+  const token = Symbol();
+  requesting = token;
+  $("camera-error").hidden = true;
+  updateControls();
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error("Camera access is unavailable in this browser.");
+    const stream = await navigator.mediaDevices.getUserMedia({ video:true, audio:false });
+    if (requesting !== token) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    const session = {stream, started:performance.now()};
+    camera = session;
+    requesting = false;
+    const track = stream.getVideoTracks()[0];
+    track.onended = () => { if (camera === session) stopCamera(); };
+    video.srcObject = stream;
+    video.hidden = false;
+    $("standby").hidden = true;
+    $("viewport").classList.add("streaming");
+    $("camera-state").textContent = "Live";
+    $("source-name").textContent = track.label || "Camera";
+    updateControls();
+    logEvent("camera", "Camera started");
+    renderLive(null, "Buffering frames");
+    sampleCamera(session);
+  } catch (error) {
+    if (requesting !== token) return;
+    requesting = false;
+    updateControls();
+    cameraError(error.name === "NotAllowedError" ? "Camera access was denied. Allow access in your browser to start." : error.message);
+  }
+}
+$("btn-toggle-cam").onclick = () => camera ? stopCamera() : startCamera();
+window.addEventListener("pagehide", stopCamera);
+document.addEventListener("visibilitychange", () => { if (document.hidden) stopCamera(); });
+$("expand").hidden = !document.fullscreenEnabled;
+$("expand").onclick = async () => {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await $("viewport").requestFullscreen();
+  } catch { cameraError("Full screen is unavailable in this browser."); }
+};
 
-function startWebcamInference(video, stream, settings) {
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = settings.image_size;
+function sampleCamera(session) {
+  const canvas = element("canvas");
+  canvas.width = canvas.height = model.image_size;
   const context = canvas.getContext("2d");
   const frames = [];
-  const intervalMs = 125;
-  const started = performance.now();
-  let sampled = 0;
-  let lastVideoTime = -1;
-  let inFlight = false;
-
-  webcamTimer = setInterval(async () => {
-    if (webcamStream !== stream || video.readyState < 2 || video.currentTime === lastVideoTime) return;
-    lastVideoTime = video.currentTime;
+  let sampled = 0, lastFrame = -1, previous = "";
+  session.timer = setInterval(async () => {
+    if (camera !== session) return;
+    $("duration").textContent = elapsed(session.started);
+    if (video.readyState < 2 || video.currentTime === lastFrame) return;
+    lastFrame = video.currentTime;
     context.drawImage(video, 0, 0, canvas.width, canvas.height);
-    frames.push(canvas.toDataURL("image/jpeg", 0.75).split(",", 2)[1]);
-    if (frames.length > settings.clip_length) frames.shift();
-    sampled += 1;
-    const sampleFPS = sampled * 1000 / (performance.now() - started);
-    document.getElementById("fps-counter").textContent = "Sample FPS: " + sampleFPS.toFixed(1);
-    if (frames.length < settings.clip_length || inFlight) return;
-
-    inFlight = true;
-    const request = new AbortController();
-    webcamRequest = request;
+    frames.push(canvas.toDataURL("image/jpeg", 0.75).split(",")[1]);
+    if (frames.length > model.clip_length) frames.shift();
+    sampled++;
+    $("frames").textContent = frames.length + " / " + model.clip_length;
+    $("fps-counter").textContent = (sampled * 1000 / (performance.now() - session.started)).toFixed(1) + " fps";
+    if (frames.length < model.clip_length || pendingClip) return;
+    if (!liveResult) $("prediction").textContent = "Analyzing…";
     try {
-      const response = await fetch("/api/predict/clip", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({frames}),
-        signal: request.signal,
+      // The server runs one prediction at a time. Let a submitted clip finish
+      // even when capture stops, and discard its result if the view changed.
+      pendingClip = api("predict/clip", {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({frames}),
       });
-      const result = await response.json();
-      if (webcamStream !== stream) return;
-      const badge = document.getElementById("live-threat-badge");
-      if (!response.ok) {
-        badge.textContent = result.error || "Prediction unavailable";
-        badge.className = "badge badge-normal";
-        return;
+      const result = await pendingClip;
+      if (session !== camera) return;
+      renderLive(result);
+      if (result.class_name !== previous) {
+        logEvent("pulse", result.class_name + " · " + pct(result.confidence) + " confidence");
+        previous = result.class_name;
       }
-      const normal = result.class_name.toLowerCase() === "normal";
-      badge.textContent = result.class_name;
-      badge.className = normal ? "badge badge-normal" : "badge badge-threat";
-      document.getElementById("predicted-class-name").textContent = result.class_name;
-      document.getElementById("confidence-meter").textContent =
-        "Confidence: " + (100 * result.confidence).toFixed(1) + "%";
-      const anomaly = 1 - (result.probabilities.Normal ?? 0);
-      document.getElementById("gauge-fill").style.width = (anomaly * 100).toFixed(1) + "%";
     } catch (error) {
-      if (error.name !== "AbortError" && webcamStream === stream) {
-        document.getElementById("live-threat-badge").textContent = "Prediction unavailable";
-      }
-    } finally {
-      inFlight = false;
-      if (webcamRequest === request) webcamRequest = null;
-    }
-  }, intervalMs);
+      if (camera !== session) return;
+      stopCamera();
+      cameraError("Prediction unavailable. " + error.message);
+    } finally { pendingClip = null; }
+  },125);
 }
 
-// File Upload State Transition Handler
-function setUploadState(nextState, context = {}) {
-  const container = document.getElementById("file-progress-container");
-  const filenameElem = document.getElementById("upload-filename");
-  const statusElem = document.getElementById("upload-status-text");
-  const fillElem = document.getElementById("upload-progress-fill");
-  currentUploadState = nextState;
-
-  switch (nextState) {
-    case UploadState.IDLE:
-      container.classList.add("hidden");
-      fillElem.style.width = "0%";
-      break;
-
-    case UploadState.DRAGGING:
-      // Visual drag indicator handled by style border
-      break;
-
-    case UploadState.UPLOADING:
-      container.classList.remove("hidden");
-      filenameElem.textContent = context.fileName || "video_upload.mp4";
-      statusElem.textContent = "Transferring video bytes to server...";
-      fillElem.style.width = "30%";
-      fillElem.style.backgroundColor = "#38bdf8";
-      logEvent(`Uploading file: ${context.fileName}`, "info");
-      break;
-
-    case UploadState.INFERRING:
-      container.classList.remove("hidden");
-      statusElem.textContent = "Extracting 16 frames & running VideoMAE classifier...";
-      fillElem.style.width = "75%";
-      fillElem.style.backgroundColor = "#818cf8";
-      break;
-
-    case UploadState.COMPLETED:
-      container.classList.remove("hidden");
-      statusElem.textContent = "Inference & annotation complete!";
-      fillElem.style.width = "100%";
-      fillElem.style.backgroundColor = "#22c55e";
-      logEvent(`Video processed. Class: ${context.className || "Ready"}, Conf: ${((context.confidence || 1.0) * 100).toFixed(1)}%`, "info");
-      break;
-
-    case UploadState.FAILED:
-      container.classList.remove("hidden");
-      statusElem.textContent = `Error: ${context.error || "Processing failed"}`;
-      fillElem.style.width = "100%";
-      fillElem.style.backgroundColor = "#ef4444";
-      logEvent(`Upload analysis error: ${context.error}`, "danger");
-      break;
+const picker = $("file-input");
+const drop = $("drop-zone");
+function resetFile() {
+  $("annotated-result-video").pause();
+  $("file-status").hidden = $("file-summary").hidden = $("result").hidden = $("processing").hidden = true;
+  $("picker").hidden = $("file-empty").hidden = false;
+  $("file-status").classList.remove("error");
+  fileResult = null;
+}
+async function uploadFile(file) {
+  if (!file || !model || uploading) return;
+  resetFile();
+  picker.value = "";
+  uploading = true;
+  updateControls();
+  $("file-status").hidden = false;
+  $("upload-filename").textContent = file.name;
+  $("upload-status-text").textContent = "Processing…";
+  let timer;
+  try {
+    if (!file.size) throw new Error("The selected file is empty.");
+    if (file.size > 64 * 1024 * 1024) throw new Error("Video exceeds the 64 MB limit.");
+    if (!/\.(mp4|avi|mov|mkv|webm|mpeg|mpg)$/i.test(file.name)) throw new Error("Unsupported video format.");
+    const form = new FormData();
+    form.append("video", file);
+    $("picker").hidden = true;
+    $("processing").hidden = false;
+    const started = performance.now();
+    $("processing-time").textContent = "00:00:00";
+    timer = setInterval(() => { $("processing-time").textContent = elapsed(started); }, 1000);
+    if (pendingClip) {
+      $("upload-status-text").textContent = "Finishing camera prediction…";
+      await pendingClip.catch(() => {});
+      $("upload-status-text").textContent = "Processing…";
+    }
+    logEvent("upload","Video analysis started", "quiet");
+    const data = await api("predict/video", {method:"POST", body:form});
+    fileResult = data;
+    $("file-empty").hidden = true;
+    $("file-summary").hidden = $("result").hidden = false;
+    $("res-pred-label").textContent = data.class_name;
+    $("res-pred-conf").textContent = pct(data.confidence);
+    scores($("file-scores"), data, 6);
+    const player = $("annotated-result-video");
+    player.src = $("download-annotated-video").href = data.annotated_video_url;
+    if (!$("upload").hidden) player.play().catch(() => {});
+    $("upload-status-text").textContent = "Annotation complete · " + elapsed(started);
+    logEvent("film", "Video analyzed · " + data.class_name + " · " + pct(data.confidence));
+  } catch (error) {
+    $("picker").hidden = false;
+    $("file-status").classList.add("error");
+    $("upload-status-text").textContent = error.message;
+    logEvent("info", "Analysis failed · " + error.message, "error");
+  } finally {
+    clearInterval(timer);
+    uploading = false;
+    $("processing").hidden = true;
+    updateControls();
   }
 }
+$("again").onclick = resetFile;
+drop.onclick = () => picker.click();
+picker.onchange = () => uploadFile(picker.files[0]);
+drop.ondragover = event => {
+  event.preventDefault();
+  if (!drop.disabled) drop.classList.add("over");
+};
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = event => {
+  event.preventDefault();
+  drop.classList.remove("over");
+  uploadFile(event.dataTransfer.files[0]);
+};
 
-// File Upload Drag & Drop Initialization
-function initFileUpload() {
-  const dropZone = document.getElementById("drop-zone");
-  const fileInput = document.getElementById("file-input");
-
-  dropZone.addEventListener("click", () => fileInput.click());
-
-  dropZone.addEventListener("dragover", (e) => {
-    e.preventDefault();
-    dropZone.style.borderColor = "#38bdf8";
-    setUploadState(UploadState.DRAGGING);
-  });
-
-  dropZone.addEventListener("dragleave", () => {
-    dropZone.style.borderColor = "rgba(255, 255, 255, 0.08)";
-    if (currentUploadState === UploadState.DRAGGING) {
-      setUploadState(UploadState.IDLE);
-    }
-  });
-
-  dropZone.addEventListener("drop", (e) => {
-    e.preventDefault();
-    dropZone.style.borderColor = "rgba(255, 255, 255, 0.08)";
-    if (e.dataTransfer.files.length > 0) {
-      uploadFile(e.dataTransfer.files[0]);
-    }
-  });
-
-  fileInput.addEventListener("change", () => {
-    if (fileInput.files.length > 0) {
-      uploadFile(fileInput.files[0]);
-    }
-  });
+async function loadMetrics() {
+  try {
+    const data = await api("metrics");
+    if (!data.confusion_matrix?.length || !data.total_samples) throw new Error(data.message || "Test report unavailable.");
+    const list = data.confusion_labels.map((name,i) => ({
+      name, correct:data.confusion_matrix[i][i], total:data.confusion_matrix[i].reduce((a,b) => a+b,0),
+      f1:data.f1_per_class[name], precision:data.precision_per_class[name], recall:data.recall_per_class[name],
+    }));
+    const baseline = Math.max(...list.map(row => row.total)) / data.total_samples;
+    const missed = list.filter(row => row.total && !row.correct).length;
+    $("baseline").textContent = `${data.total_samples} test clips · ${(100*baseline).toFixed(2)}% accuracy for the majority baseline · ${missed} classes with zero recall`;
+    const metrics = [
+      ["Test accuracy",data.accuracy],["Macro F1",data.f1_macro],
+      ["Macro precision",data.precision_macro],["Macro recall",data.recall_macro],
+    ];
+    $("metrics").replaceChildren(...metrics.map(([title,value],i) => {
+      const card = element("article", title, "card");
+      card.append(element("strong", pct(value)), bar(value, [tones[0],tones[4],tones[2],tones[3]][i]));
+      return card;
+    }));
+    report = list;
+    renderTable();
+    $("report").hidden = $("download-report").hidden = false;
+    $("report-empty").hidden = true;
+  } catch (error) {
+    $("report").hidden = $("download-report").hidden = true;
+    $("report-empty").hidden = false;
+    $("report-empty").textContent = error.message;
+  }
 }
-
-function uploadFile(file) {
-  const formData = new FormData();
-  formData.append("video", file);
-
-  setUploadState(UploadState.UPLOADING, { fileName: file.name });
-
-  // Simulate progress transition to inferring phase after dispatch
-  setTimeout(() => {
-    if (currentUploadState === UploadState.UPLOADING) {
-      setUploadState(UploadState.INFERRING, { fileName: file.name });
-    }
-  }, 400);
-
-  fetch("/api/predict/video", {
-    method: "POST",
-    body: formData,
-  })
-    .then(async (res) => {
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Video request failed.");
-      return data;
-    })
-    .then((data) => {
-      if (data.error) {
-        throw new Error(data.error);
-      }
-
-      setUploadState(UploadState.COMPLETED, {
-        fileName: file.name,
-        className: data.class_name,
-        confidence: data.confidence,
-      });
-
-      if (data.annotated_video_url) {
-        document.getElementById("result-placeholder").classList.add("hidden");
-        const resultContent = document.getElementById("result-content");
-        resultContent.classList.remove("hidden");
-
-        if (data.class_name) {
-          const predLabel = document.getElementById("res-pred-label");
-          if (predLabel) predLabel.textContent = data.class_name.toUpperCase();
-        }
-        if (data.confidence !== undefined) {
-          const predConf = document.getElementById("res-pred-conf");
-          if (predConf) predConf.textContent = `${(data.confidence * 100).toFixed(1)}% Confidence`;
-        }
-
-        const videoPlayer = document.getElementById("annotated-result-video");
-        videoPlayer.src = data.annotated_video_url;
-        videoPlayer.play().catch(() => {
-          // Auto-play might be blocked by browser policy without user interaction
-        });
-      }
-    })
-    .catch((err) => {
-      setUploadState(UploadState.FAILED, { error: err.message });
-    });
+function renderTable() {
+  const key = $("sort").value;
+  const headings = Array.from(document.querySelectorAll(".breakdown th"), th => th.textContent);
+  const rows = [...report].sort((a,b) => key === "name" ? a.name.localeCompare(b.name) : b[key]-a[key]);
+  $("class-rows").replaceChildren(...rows.map(row => {
+    const tr = element("tr");
+    const cell = element("td");
+    cell.append(bar(row.f1), element("b", pct(row.f1)));
+    tr.append(element("td", row.name), cell, element("td", pct(row.precision)),
+      element("td", pct(row.recall)), element("td", row.correct), element("td", row.total));
+    Array.from(tr.cells).forEach((td, i) => { td.dataset.label = headings[i]; });
+    return tr;
+  }));
 }
-
-// Fetch Metrics for Analytics Tab
-function fetchAnalytics() {
-  fetch("/api/metrics")
-    .then((res) => res.json())
-    .then((data) => {
-      if (data.accuracy !== undefined) {
-        document.getElementById("val-accuracy").textContent = `${(data.accuracy * 100).toFixed(1)}%`;
-        document.getElementById("val-precision").textContent = `${(data.precision_macro * 100).toFixed(1)}%`;
-        document.getElementById("val-recall").textContent = `${(data.recall_macro * 100).toFixed(1)}%`;
-        document.getElementById("val-f1").textContent = `${(data.f1_macro * 100).toFixed(1)}%`;
-      }
-      const reportBlock = document.getElementById("report-code-block");
-      if (reportBlock && data.classification_report_text) {
-        reportBlock.textContent = data.classification_report_text;
-      }
-    })
-    .catch(() => {});
-}
-
-// Event Log Helper
-function logEvent(message, type = "info") {
-  const feed = document.getElementById("event-log-feed");
-  if (!feed) return;
-  const now = new Date().toTimeString().split(" ")[0];
-
-  const item = document.createElement("div");
-  item.className = `log-item ${type}`;
-  item.innerHTML = `<span class="time">${now}</span> <span class="msg">${message}</span>`;
-
-  feed.prepend(item);
-}
+$("sort").onchange = renderTable;
+updateLog();
+connect();

@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AURA · Research report</title>
+<link rel="icon" href="data:,">
+<style>
+:root { color-scheme:dark; --ink:#f3f5f7; --muted:#a5afbd; --accent:#50e5c0; --line:#2b3038; --panel:#14171c }
+* { box-sizing:border-box }
+body { margin:0; background:#0b0d10; color:var(--ink); font:14px/1.5 Inter,system-ui,sans-serif; font-variant-numeric:tabular-nums }
+header { background:#0e1014; border-bottom:1px solid var(--line) }
+.wrap { width:min(1180px,92%); margin:auto }
+.row,.brand { display:flex; align-items:center; gap:12px }
+.row { justify-content:space-between; flex-wrap:wrap }
+header .row { min-height:72px; color:var(--muted); font-size:13px }
+.brand { font-size:23px; font-weight:700; letter-spacing:.115em; color:var(--ink) }
+.logo { width:36px; color:var(--accent) }
+h1 { font-size:clamp(28px,3vw,36px); font-weight:620; line-height:1.2; letter-spacing:-.045em; margin:0 }
+h2 { margin:0; font-weight:600; font-size:18px; letter-spacing:-.02em }
+p,footer,label { color:var(--muted) }
+p { margin:6px 0 0 }
+.intro { margin:32px 0 24px }
+.stats,.explorer { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:16px }
+article,section { padding:22px; border:1px solid var(--line); border-radius:16px; background:var(--panel); min-width:0 }
+article { font-size:13px; color:var(--muted) }
+strong { display:block; font-size:clamp(23px,3vw,33px); color:var(--ink); letter-spacing:-.035em; font-weight:600; margin:3px 0 }
+article:first-child strong { color:var(--accent) }
+aside { margin:18px 0; padding:14px 18px; font-size:13px; border:1px solid #e8a65538; color:#ebc08b; background:#f1b05a0b; border-radius:11px }
+select,button { font:inherit; color:inherit; cursor:pointer; border:0 }
+select,#export { color:var(--ink); background:#1d2229; border:1px solid #363e48; padding:9px 13px; border-radius:9px; font-size:13px; font-weight:550 }
+select { margin-left:5px; padding:6px }
+#export:hover,select:hover { background:#252c34 }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+.explorer { grid-template-columns:1.18fr 1fr; gap:20px }
+section p { font-size:13px; margin:9px 0 19px }
+#matrix { display:grid; gap:3px }
+.matrix-row { display:grid; grid-template-columns:90px repeat(12,1fr); gap:3px; padding:0; background:none; align-items:center; font-size:12px; color:var(--muted); text-align:left }
+.matrix-row span:not(:first-child) { text-align:center; line-height:27px; font-size:11px; color:#d1d6dc; border-radius:4px }
+button.matrix-row span:not(:first-child) { height:27px; background:var(--cell); color:var(--number) }
+button.matrix-row:hover,button.matrix-row[aria-pressed=true] { color:var(--accent); font-weight:650 }
+button.matrix-row[aria-pressed=true] span:not(:first-child) { outline:1px solid #50e5c0a1 }
+.legend { display:flex; gap:18px; margin-top:18px; color:var(--muted); font-size:12px }
+.legend span::before { content:""; display:inline-block; width:9px; height:9px; border-radius:2px; background:var(--accent); margin-right:7px }
+.legend span+span::before { background:#8c9ddd }
+#bars { display:grid; grid-template-columns:max-content 1fr 28px 54px; align-items:center; gap:13px; font-size:13px; color:#c2cbd8 }
+.track { height:7px; border-radius:7px; background:#2b3039; overflow:hidden }
+.fill { height:100%; background:#94a8ee; border-radius:inherit }
+.hit { color:var(--accent); font-weight:600 }
+.hit .fill { background:var(--accent) }
+.num { text-align:right; font-size:12px }
+footer { display:grid; grid-template-columns:1fr 1fr; gap:28px; margin:24px 0; padding:22px 0; border-top:1px solid var(--line); font-size:13px; line-height:1.65 }
+footer b { display:block; color:var(--ink); margin-bottom:4px }
+@media(max-width:1000px) {
+  .explorer { grid-template-columns:1fr }
+  article,section { padding:16px }
+  .stats { grid-template-columns:repeat(2,1fr) }
+}
+@media(max-width:620px) {
+  .stats,.explorer { gap:12px }
+  .intro { margin:24px 0 19px }
+  .logo { width:28px }
+  .brand { font-size:18px; gap:7px }
+  header .row { font-size:11px; gap:4px; min-height:60px }
+  article,section { padding:14px }
+  article { font-size:12px }
+  .matrix-row { grid-template-columns:62px repeat(12,minmax(0,1fr)); gap:2px; font-size:10px }
+  .matrix-row span:not(:first-child) { font-size:9px }
+  #bars { gap:10px; font-size:12px }
+  footer { grid-template-columns:1fr; gap:16px }
+}
+@media(max-width:450px) {
+  button.matrix-row span:not(:first-child) { font-size:0; height:24px }
+  #bars { grid-template-columns:max-content 1fr 23px 45px }
+}
+</style>
+</head>
+<body>
+<header><div class="wrap row">
+  <div class="brand"><svg class="logo" viewBox="0 0 42 36" fill="currentColor" aria-hidden="true"><path d="M0 34 17 4q4-7 8 0l17 30h-8L21 11 8 34Z"/><path d="m13 34 8-14 8 14Z" opacity=".72"/></svg><b>AURA</b></div><span>Research report &nbsp; / &nbsp; Epoch 19</span>
+</div></header>
+<main class="wrap">
+  <div class="row intro">
+    <div><h1>Video classification results</h1><p>VideoMAE Base · 592 held-out clips · 12 classes</p></div>
+    <button id="export">Download matrix ↓</button>
+  </div>
+  <div class="stats">
+    <article>Test accuracy<strong>51.52%</strong>305 correct clips</article>
+    <article>Majority baseline<strong>54.05%</strong>Always predict Normal</article>
+    <article>Macro F1<strong>0.1615</strong>Equal class weights</article>
+    <article>Zero recall<strong>5 of 12</strong>Classes with no hits</article>
+  </div>
+  <aside>The model missed every test example of Abuse, Fire, Shooting, Arrest and Vandalism. Use it only for research and controlled demonstrations.</aside>
+  <div class="explorer">
+    <section>
+      <h2>Confusion matrix</h2>
+      <p>Choose a row to explore a true class. Columns follow the same class order.</p>
+      <div id="matrix" role="group" aria-label="Select a true class"></div>
+      <div class="legend"><span>Correct prediction</span><span>Misclassification</span></div>
+    </section>
+    <section>
+      <div class="row"><h2>Predicted classes</h2><label>True class <select id="label"></select></label></div>
+      <p id="summary" aria-live="polite"></p>
+      <div id="bars"></div>
+    </section>
+  </div>
+  <footer>
+    <div><b>How to read the chart</b>Each cell shows how often the model predicted a column for clips in that row. Brighter cells represent a larger share of the row. The bars show counts and percentages for the selected class.</div>
+    <div><b>About this checkpoint</b>Epoch 19 had the best validation macro F1 (0.2423) through epoch 26. Small class counts make recall estimates uncertain. This offline report uses aggregate predictions from the test split.</div>
+  </footer>
+  <noscript>Enable JavaScript to explore the confusion matrix.</noscript>
+</main>
+<script>
+const labels = ["Normal","Violence","Abuse","Robbery","Accident","Explosion","Burglary","Fire","Theft","Shooting","Arrest","Vandalism"];
+const matrix = [
+  [175,40,18,6,4,16,35,2,9,5,2,8],
+  [32,118,1,1,1,1,4,2,1,1,2,0],
+  [2,0,0,0,0,1,2,0,1,0,1,0],
+  [4,0,1,5,3,2,2,0,3,1,0,1],
+  [0,0,2,1,1,3,5,0,0,2,5,0],
+  [0,0,1,0,1,1,0,0,0,1,0,0],
+  [2,1,2,1,1,0,3,0,2,0,1,0],
+  [0,0,0,0,0,0,4,0,1,0,1,0],
+  [4,0,0,2,1,0,5,3,2,0,2,0],
+  [1,0,1,0,0,1,1,0,0,0,0,0],
+  [0,1,1,2,0,1,0,0,0,0,0,2],
+  [1,0,2,0,1,0,3,0,0,0,0,0]
+];
+const select = document.getElementById("label");
+const grid = document.getElementById("matrix");
+const sum = row => row.reduce((a,b) => a+b,0);
+function span(text, className="") {
+  const item = document.createElement("span");
+  item.className = className;
+  item.textContent = text;
+  return item;
+}
+const header = document.createElement("div");
+header.className = "matrix-row";
+header.append(span("True class"), ...labels.map((_,i) => span(i+1)));
+grid.append(header);
+
+const buttons = matrix.map((row,i) => {
+  select.add(new Option(labels[i], i));
+  const button = document.createElement("button");
+  button.className = "matrix-row";
+  button.setAttribute("aria-label", labels[i]);
+  button.append(span((i+1)+" "+labels[i]));
+  row.forEach((count,j) => {
+    const cell = span(count || "");
+    const color = i === j ? "80,229,192" : "148,168,238";
+    const intensity = Math.sqrt(count / sum(row));
+    cell.style.setProperty("--cell", count ? `rgba(${color},${0.12+intensity*.9})` : "#21262e");
+    cell.style.setProperty("--number", intensity > (i === j ? 0.46 : 0.62) ? "#08131a" : "#f1f4fb");
+    cell.title = `${count} ${labels[i]} clips predicted as ${labels[j]}`;
+    button.append(cell);
+  });
+  button.onclick = () => { select.value = i; showClass(); };
+  grid.append(button);
+  return button;
+});
+function showClass() {
+  const i = Number(select.value);
+  buttons.forEach((button,j) => button.setAttribute("aria-pressed",String(i===j)));
+  const row = matrix[i];
+  const total = sum(row);
+  const percent = count => (100*count/total).toFixed(1) + "%";
+  document.getElementById("summary").textContent =
+    `${row[i]} of ${total} ${labels[i]} clips classified correctly · ${percent(row[i])} recall`;
+  const bars = document.getElementById("bars");
+  bars.replaceChildren();
+  labels.forEach((name,j) => {
+    const track = span("", "track");
+    const fill = document.createElement("div");
+    fill.className = "fill";
+    fill.style.width = percent(row[j]);
+    track.append(fill);
+    for (const item of [span(name),track,span(row[j],"num"),span(percent(row[j]),"num")]) {
+      if (i === j) item.classList.add("hit");
+      bars.append(item);
+    }
+  });
+}
+document.getElementById("export").onclick = () => {
+  const rows = [["True class",...labels], ...matrix.map((row,i) => [labels[i],...row])];
+  const csv = rows.map(row => row.join(",")).join("\r\n");
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([csv], {type:"text/csv"}));
+  link.download = "aura-epoch19-matrix.csv";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+};
+select.onchange = showClass;
+showClass();
+</script>
+</body>
+</html>

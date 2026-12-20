@@ -7,9 +7,16 @@
 
 **AURA (Aggression Uncovering Response Algorithm)** is a research project for video aggression and anomaly classification using Hugging Face VideoMAE (`MCG-NJU/videomae-base`). It prepares 16-frame clips, fine-tunes classifiers, evaluates on held-out videos, and supports sliding-window inference through a CLI and local dashboard.
 
-The source preview includes code, tests, and configuration. Bring your own datasets
-and checkpoint to run inference. See the [model card](MODEL_CARD.md) for observed
-performance and limitations and the [release checklist](docs/RELEASE.md) for release gates.
+**Research preview.** On 592 held-out clips, the validation-selected checkpoint
+reached 51.52% accuracy and 0.1615 macro F1. Always predicting Normal reached
+54.05% accuracy. Five classes had zero recall. Use this project for experiments
+and controlled demonstrations only. See the [model card](MODEL_CARD.md) and
+[release checklist](docs/RELEASE.md).
+
+**Try the demo.** Download or clone the source and open [docs/index.html](docs/index.html)
+in a browser to explore the recorded test results by class. It works offline
+without any installation. For new predictions, run the local dashboard below
+with your own trained checkpoint. The source package excludes datasets and weights.
 
 ---
 
@@ -47,18 +54,15 @@ AURA unifies heterogeneous surveillance benchmarks into a standardized 12-class 
 
 ## ⚙️ Installation & Setup
 
-Target runtime: **Python 3.12** inside virtual environment `aura_env` / `.venv`.
+Extract the source archive and open a terminal in the folder containing
+`requirements.txt`. Use **Python 3.12** in a virtual environment.
 
 ```powershell
-# 1. Clone repository
-git clone https://github.com/sameer-codes-ai/AURA-Aggression-Uncovering-Response-Algorithm-.git
-cd AURA-Aggression-Uncovering-Response-Algorithm-
-
-# 2. Create & activate a Python 3.12 virtual environment
+# Create and activate a Python 3.12 virtual environment
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 
-# 3. Install the CPU build of PyTorch and the remaining dependencies
+# Install the CPU build of PyTorch and the remaining dependencies
 python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
 python -m pip install -r requirements.txt
 python -m pytest -q
@@ -127,11 +131,34 @@ python scripts/infer.py --checkpoint checkpoints/holdout/best.pt --source 0
 
 ### 5. Web Monitoring Dashboard (`scripts/run_dashboard.py`)
 ```powershell
-# Launch real-time web monitoring server
-python scripts/run_dashboard.py --checkpoint checkpoints/holdout/best.pt --port 8000
+# Start the local dashboard
+python scripts/run_dashboard.py --device cpu --port 8000
 ```
-Open `http://127.0.0.1:8000` in your browser. The dashboard is a local research
-demo. Its annotated uploads remain in `outputs/web_uploads/`.
+Open `http://127.0.0.1:8000` in your browser. If the port is unavailable, use
+`--port 0` and open the URL printed by the server. The dashboard looks for
+`best.pt` in `checkpoints/holdout/` then `checkpoints/holdout-seed42-retry/`.
+Use `--checkpoint path/to/best.pt` to select another trusted checkpoint.
+The base VideoMAE model needs to be downloaded once or available in the local
+Hugging Face cache. Without a checkpoint, prediction controls stay disabled.
+
+Use short, trusted videos up to 64 MB, 600 frames and 1080p. CPU processing
+can take several minutes. Annotated WebM files remain in `outputs/web_uploads/`
+until removed. The server deletes the original upload after processing.
+Model Analytics shows only a matching held-out test report. Supply
+`--metrics path/to/metrics.json` if the report is stored elsewhere.
+Keep this server on localhost. Only the standalone results page in
+`docs/index.html` is intended for static web hosting.
+
+**Live monitor** shows the sampled frame rate, frame count, inference latency
+and ranked class scores. The image shown before you start the camera is a
+standby illustration. Switching views stops capture. The last 100 activity
+entries stay in the current tab unless you download the log as JSON.
+**Video analysis** supports drag and drop, annotated playback and WebM download.
+**Model analytics** lets you sort per-class results and save the test metrics.
+The separate epoch 19 report includes an interactive confusion matrix with CSV export.
+
+The dashboard serves its artwork and [Inter font](aura/web/static/inter-license.txt)
+locally. The font is distributed under the SIL Open Font License 1.1.
 
 ### 6. Attention Maps & Publication Plots (`scripts/visualize.py`)
 ```powershell
@@ -144,11 +171,12 @@ python scripts/visualize.py --mode attention --checkpoint checkpoints/holdout/be
 
 ### 7. Model Optimization & ONNX Export (`scripts/export_onnx.py`)
 ```powershell
-# Export PyTorch checkpoint to ONNX format & apply INT8 quantization
-python scripts/export_onnx.py --checkpoint checkpoints/holdout/best.pt --quantize --verify --verify-split test
+# Verify the FP32 export on validation clips
+python scripts/export_onnx.py --checkpoint checkpoints/holdout/best.pt --verify --verify-split val
 ```
 
-### 8. Codebase Knowledge Graph (`graphify`)
+### 8. Optional Codebase Knowledge Graph (`graphify`)
+This development tool is installed separately from the runtime dependencies.
 ```powershell
 # Rebuild the interactive knowledge graph and report
 python -m graphify update .
@@ -161,15 +189,11 @@ python -m graphify query "How does class-balanced loss work?"
 
 ## Evaluation Status
 
-The historical checkpoint and its 68.65% accuracy were affected by the missing-split
-fallback. Treat those results and any figures from the previous demo plotting
-command as exploratory. Report generalization after training from scratch with
-the split manifest and evaluating the selected checkpoint on the test split.
-The evaluation report records the split and whether it matches the checkpoint's
-training partition. Report macro F1 and per-class recall alongside accuracy.
-The current run completed one epoch with 30.07% validation accuracy and 0.0962
-macro F1 on 592 clips. The validation majority-class baseline is 54.05% accuracy
-and held-out test results are pending.
+The corrected run through epoch 26 selected epoch 19 by validation macro F1
+(0.2423, with 56.42% accuracy). The historical 68.65% accuracy included training
+clips and is unsuitable for comparison. FP32 ONNX matched PyTorch on 12 validation
+clips. The experimental INT8 export failed verification. See the
+[model card](MODEL_CARD.md) for the held-out results and export comparison.
 
 ---
 

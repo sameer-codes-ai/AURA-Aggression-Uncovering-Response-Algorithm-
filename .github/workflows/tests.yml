@@ -21,4 +21,5 @@ jobs:
       - run: python -m pytest -q
       - run: python scripts/prepare_dataset.py --help
       - run: python scripts/train.py --help
+      - run: python scripts/run_dashboard.py --help
       - run: node --check aura/web/static/main.js

@@ -13,10 +13,12 @@ from ipaddress import IPv4Address
 import json
 import logging
 from pathlib import Path
+import re
 import socketserver
 from threading import Lock
 import time
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from PIL import Image
@@ -30,8 +32,11 @@ from aura.training import CheckpointManager
 LOGGER = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+RESEARCH_REPORT = STATIC_DIR.parents[2] / "docs" / "index.html"
 MAX_VIDEO_BYTES = 64 * 1024 * 1024
 MAX_CLIP_BYTES = 2 * 1024 * 1024
+MAX_VIDEO_FRAMES = 600
+MAX_VIDEO_PIXELS = 1920 * 1080
 VIDEO_SUFFIXES = {".mp4", ".avi", ".mov", ".mkv", ".webm", ".mpeg", ".mpg"}
 
 
@@ -47,6 +52,9 @@ class AURADashboardHandler(SimpleHTTPRequestHandler):
     """HTTP Request Handler for AURA Web Dashboard and REST APIs."""
 
     checkpoint_path: Path | None = None
+    checkpoint_epoch: int | None = None
+    checkpoint_mtime_ns: int | None = None
+    metrics_path: Path | None = None
     dataset_config: DatasetConfig | None = None
     inference_engine: InferenceEngine | None = None
     device: str = "cpu"
@@ -57,18 +65,52 @@ class AURADashboardHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, directory=str(STATIC_DIR), **kwargs)
 
+    def end_headers(self) -> None:
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        super().end_headers()
+
+    def do_HEAD(self) -> None:
+        self.send_error(HTTPStatus.METHOD_NOT_ALLOWED)
+
+    def _local_request(self) -> bool:
+        """Reject requests for another origin, including DNS rebinding hosts."""
+        host = self.headers.get("Host", "").lower()
+        try:
+            parsed = urlsplit(f"http://{host}")
+            local = parsed.hostname == "localhost" or IPv4Address(parsed.hostname).is_loopback
+            if parsed.path or parsed.username or parsed.query or parsed.fragment:
+                return False
+            origin = self.headers.get("Origin")
+            if origin is not None and origin != f"http://{host}":
+                return False
+            return local
+        except (ValueError, TypeError):
+            return False
+
     def do_GET(self) -> None:
         """Handle HTTP GET requests for static files and REST APIs."""
+        if not self._local_request():
+            self._send_json({"error": "Only local-origin requests are supported."}, HTTPStatus.FORBIDDEN)
+            return
         url_path = self.path.split("?")[0]
 
         if url_path == "/":
             self.path = "/index.html"
             return super().do_GET()
 
+        if url_path == "/research.html":
+            self.directory = str(RESEARCH_REPORT.parent)
+            self.path = "/" + RESEARCH_REPORT.name
+            return super().do_GET()
+
         if url_path == "/api/status":
             engine_snapshot = self.inference_engine.get_state_snapshot() if self.inference_engine else None
             self._send_json({
                 "status": "online",
+                "epoch": self.checkpoint_epoch,
                 "server_state": self.server_state_machine.current_state.value,
                 "model_loaded": self.inference_engine is not None,
                 "clip_length": self.inference_engine.clip_length if self.inference_engine else None,
@@ -95,36 +137,46 @@ class AURADashboardHandler(SimpleHTTPRequestHandler):
             return
 
         if url_path == "/api/metrics":
-            for candidate in [
-                Path("outputs/holdout/metrics.json").resolve(),
-                Path("outputs/metrics.json").resolve(),
-                Path("outputs/eval_results/metrics.json").resolve(),
-            ]:
-                if candidate.is_file():
-                    try:
-                        data = json.loads(candidate.read_text(encoding="utf-8"))
-                        if not data.get("split"):
-                            continue
-                        report_txt = candidate.parent / "classification_report.txt"
-                        if "classification_report_text" not in data and report_txt.is_file():
-                            data["classification_report_text"] = report_txt.read_text(encoding="utf-8")
-                        self._send_json(data)
-                        return
-                    except Exception as err:
-                        LOGGER.warning("Error reading metrics file %s: %s", candidate, err)
-            self._send_json({"message": "No evaluation report with split information is available. Run scripts/evaluate.py on a held-out split."})
+            self._send_json(self._evaluation_report())
             return
 
-        if url_path.startswith("/outputs/"):
-            file_path = Path(self.path.lstrip("/")).resolve()
-            if file_path.is_file() and file_path.is_relative_to(Path.cwd() / "outputs"):
+        if re.fullmatch(r"/outputs/web_uploads/annotated_[0-9a-f]{32}\.webm", url_path):
+            uploads = (Path.cwd() / "outputs" / "web_uploads").resolve()
+            file_path = (uploads / Path(url_path).name).resolve()
+            if file_path.is_file() and file_path.is_relative_to(uploads):
                 self.directory = str(Path.cwd())
                 return super().do_GET()
 
-        return super().do_GET()
+        if url_path in {"/index.html", "/styles.css", "/main.js", "/standby.webp",
+                        "/inter.woff2", "/inter-license.txt"}:
+            return super().do_GET()
+        self.send_error(HTTPStatus.NOT_FOUND)
+
+    def _evaluation_report(self) -> dict[str, Any]:
+        """Show only a held-out report for the checkpoint loaded by this server."""
+        message = {"message": "No matching held-out test report is available for the loaded checkpoint."}
+        if self.inference_engine is None or self.checkpoint_path is None:
+            return message
+        checkpoint = self.checkpoint_path.resolve()
+        candidate = self.metrics_path or Path("outputs") / checkpoint.parent.name / "metrics.json"
+        try:
+            data = json.loads(candidate.read_text(encoding="utf-8"))
+            checkpoint_stat = checkpoint.stat()
+            if (data.get("split") != "test" or data.get("checkpoint_split_match") is not True
+                    or Path(data.get("checkpoint") or "").resolve() != checkpoint
+                    or candidate.stat().st_mtime_ns < checkpoint_stat.st_mtime_ns
+                    or (self.checkpoint_mtime_ns is not None
+                        and checkpoint_stat.st_mtime_ns != self.checkpoint_mtime_ns)):
+                return message
+            return data
+        except (OSError, ValueError, TypeError, AttributeError):
+            return message
 
     def do_POST(self) -> None:
         """Handle HTTP POST requests for video inference and predictions."""
+        if not self._local_request():
+            self._send_json({"error": "Only local-origin requests are supported."}, HTTPStatus.FORBIDDEN)
+            return
         if self.path not in {"/api/predict/video", "/api/predict/clip"}:
             self._send_json({"error": "Endpoint not found"}, status=HTTPStatus.NOT_FOUND)
             return
@@ -146,6 +198,8 @@ class AURADashboardHandler(SimpleHTTPRequestHandler):
         except RequestError as error:
             self._send_json({"error": str(error), "upload_state": VideoUploadState.FAILED.value},
                             status=error.status)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            LOGGER.debug("Client left before prediction completed.")
         except Exception:
             LOGGER.exception("Error processing prediction request")
             self._send_json({"error": "Prediction failed.", "upload_state": VideoUploadState.FAILED.value},
@@ -163,13 +217,17 @@ class AURADashboardHandler(SimpleHTTPRequestHandler):
         temp_dir.mkdir(parents=True, exist_ok=True)
         upload_id = uuid4().hex
         source = temp_dir / f"{upload_id}{suffix}"
-        output = temp_dir / f"annotated_{upload_id}.mp4"
+        output = temp_dir / f"annotated_{upload_id}.webm"
         try:
             source.write_bytes(video_bytes)
-            engine.process_video(source, output_path=output)
+            engine.process_video(source, output_path=output, max_frames=MAX_VIDEO_FRAMES,
+                                 max_pixels=MAX_VIDEO_PIXELS)
             prediction = engine.last_prediction
-            if prediction is None:
+            if prediction is None or not output.is_file() or not output.stat().st_size:
                 raise RuntimeError("Inference returned no video prediction.")
+        except ValueError as error:
+            output.unlink(missing_ok=True)
+            raise RequestError(str(error)) from error
         except Exception:
             output.unlink(missing_ok=True)
             raise
@@ -224,7 +282,8 @@ class AURADashboardHandler(SimpleHTTPRequestHandler):
         """Read the video form part without changing its binary payload."""
         if content_type.split(";", 1)[0].strip().lower() != "multipart/form-data":
             raise RequestError("Content-Type must be multipart/form-data.", HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
-        body = self._read_body(MAX_VIDEO_BYTES)
+        # Allow multipart boundaries and headers in addition to the file itself.
+        body = self._read_body(MAX_VIDEO_BYTES + 16 * 1024)
         header = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("utf-8")
         message = BytesParser(policy=policy.default).parsebytes(header + body)
         if message.is_multipart() and not message.defects:
@@ -234,6 +293,8 @@ class AURADashboardHandler(SimpleHTTPRequestHandler):
                 filename = part.get_filename()
                 payload = part.get_payload(decode=True)
                 if filename and payload:
+                    if len(payload) > MAX_VIDEO_BYTES:
+                        raise RequestError("Video exceeds the upload limit.", HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
                     return filename.replace("\\", "/").rsplit("/", 1)[-1], payload
         raise RequestError("A nonempty video form field is required.")
 
@@ -258,6 +319,7 @@ def run_dashboard_server(
     checkpoint_path: str | Path | None = None,
     config_path: str | Path | None = None,
     device: str = "auto",
+    metrics_path: str | Path | None = None,
 ) -> None:
     """Launch the research dashboard on the local machine."""
     try:
@@ -281,6 +343,7 @@ def run_dashboard_server(
             LOGGER.warning("Could not load dataset config: %s", error)
 
     engine = None
+    epoch = None
     if checkpoint_path and Path(checkpoint_path).is_file() and dataset_config:
         try:
             LOGGER.info("Loading model for Web Dashboard from: %s", checkpoint_path)
@@ -291,12 +354,17 @@ def run_dashboard_server(
                 label2id=dataset_config.labels,
             )
             manager = CheckpointManager(ckpt_path.parent)
-            manager.load_checkpoint(ckpt_path, model, device=device)
+            epoch = manager.load_checkpoint(ckpt_path, model, device=device).get("epoch")
             engine = InferenceEngine(model=model, config=dataset_config, device=device)
         except Exception as error:
             LOGGER.warning("Could not load model checkpoint: %s", error)
 
     AURADashboardHandler.checkpoint_path = Path(checkpoint_path) if checkpoint_path else None
+    AURADashboardHandler.checkpoint_epoch = epoch if engine else None
+    AURADashboardHandler.checkpoint_mtime_ns = (
+        Path(checkpoint_path).stat().st_mtime_ns if engine is not None else None
+    )
+    AURADashboardHandler.metrics_path = Path(metrics_path) if metrics_path else None
     AURADashboardHandler.dataset_config = dataset_config
     AURADashboardHandler.inference_engine = engine
     AURADashboardHandler.device = device
@@ -306,7 +374,7 @@ def run_dashboard_server(
         AURADashboardHandler.server_state_machine.set_uninitialized()
 
     server = AURADashboardServer((host, port), AURADashboardHandler)
-    url = f"http://{host}:{port}"
+    url = f"http://{host}:{server.server_port}"
     print(f"\n=======================================================")
     print(f"  AURA Aggression Detection Web Dashboard Online")
     print(f"  URL: {url}")

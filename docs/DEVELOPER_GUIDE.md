@@ -34,8 +34,8 @@ AURA-Aggression-Uncovering-Response-Algorithm/
 │   ├── run_dashboard.py        # Web dashboard & monitoring server launcher
 │   ├── visualize.py            # Attention heatmap & publication figure generator
 │   └── export_onnx.py          # PyTorch to ONNX converter & INT8 quantizer
-├── paper/                      # Academic research paper pre-print & BibTeX
-├── tests/                      # Pytest unit test suite (100% passing)
+├── docs/index.html             # Offline results explorer
+├── tests/                      # Pytest unit and regression tests
 ├── checkpoints/                # Saved PyTorch (.pt) and ONNX (.onnx) model checkpoints
 ├── outputs/                    # Processed evaluation reports, plots & web uploads
 ├── README.md                   # Repository overview & quick start
@@ -102,6 +102,6 @@ python scripts/infer.py --checkpoint checkpoints/holdout/best.pt --source sample
 # 5. Launch Web Dashboard
 python scripts/run_dashboard.py --checkpoint checkpoints/holdout/best.pt --port 8000
 
-# 6. Export ONNX & INT8 Quantized Model
-python scripts/export_onnx.py --checkpoint checkpoints/holdout/best.pt --quantize --verify
+# 6. Export and check FP32 ONNX on validation clips
+python scripts/export_onnx.py --checkpoint checkpoints/holdout/best.pt --verify --verify-split val
 ```

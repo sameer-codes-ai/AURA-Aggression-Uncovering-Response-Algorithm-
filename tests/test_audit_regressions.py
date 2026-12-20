@@ -82,7 +82,7 @@ def test_multipart_preserves_suffix_and_rejects_oversized_body() -> None:
     request.headers = {"Content-Length": str(len(body))}
     request.rfile = BytesIO(body)
     assert request._parse_multipart_video("multipart/form-data; boundary=aura") == ("clip.mp4", payload)
-    request.headers["Content-Length"] = str(MAX_VIDEO_BYTES + 1)
+    request.headers["Content-Length"] = str(MAX_VIDEO_BYTES + 16 * 1024 + 1)
     with pytest.raises(RequestError) as exc:
         request._parse_multipart_video("multipart/form-data; boundary=aura")
     assert exc.value.status == 413
