@@ -109,6 +109,13 @@ python scripts/train.py --device cpu --epochs 10 --batch-size 1 --checkpoint-dir
 python scripts/train.py --device cpu --epochs 15 --batch-size 1 --resume checkpoints/holdout/latest.pt --checkpoint-dir checkpoints/holdout --log-dir logs/holdout
 ```
 
+Training runs through the requested total epoch count by default. Validation
+still selects `best.pt`, and `latest.pt` records the most recent completed
+epoch. Use `--early-stopping` to stop on a validation plateau;
+`--early-stopping-patience 3` sets its patience. Use `--no-early-stopping`
+to explicitly continue to the epoch target, including when resuming a run that
+previously stopped early. Resume from `latest.pt` to keep optimizer and history.
+
 If an interruption occurs during validation, resume with
 `--resume checkpoints/holdout/pending-validation.pt` and the original training
 settings. Training updates from that epoch are already saved. Validation starts

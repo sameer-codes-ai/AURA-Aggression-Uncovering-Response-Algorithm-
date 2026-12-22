@@ -43,6 +43,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to training configuration YAML.",
     )
     parser.add_argument("--epochs", type=int, default=None, help="Number of training epochs.")
+    parser.add_argument(
+        "--early-stopping", action=argparse.BooleanOptionalAction, default=None,
+        help="Allow validation stagnation to end training before the epoch target; "
+             "use --no-early-stopping to train through the requested epoch.",
+    )
+    parser.add_argument(
+        "--early-stopping-patience", type=int, default=None,
+        help="Consecutive plateau epochs allowed when early stopping is enabled.",
+    )
     parser.add_argument("--seed", type=int, default=42, help="PyTorch training seed.")
     parser.add_argument("--threads", type=int, help="Limit PyTorch CPU threads.")
     parser.add_argument(
@@ -216,6 +225,16 @@ def main(argv: list[str] | None = None) -> int:
         )
         focal_gamma = float(train_defaults.get("focal_gamma", 2.0))
         monitor_metric = args.monitor_metric or train_defaults.get("monitor_metric", "val_f1")
+        early_stopping_enabled = (
+            args.early_stopping if args.early_stopping is not None
+            else train_defaults.get("early_stopping_enabled", False)
+        )
+        early_stopping_patience = (
+            args.early_stopping_patience if args.early_stopping_patience is not None
+            else train_defaults.get("early_stopping_patience", 3)
+        )
+        if not isinstance(early_stopping_patience, int) or early_stopping_patience < 1:
+            raise ValueError("Early stopping patience must be a positive integer.")
 
         # Compute balanced class weights from dataset if enabled
         class_weights = None
@@ -265,7 +284,8 @@ def main(argv: list[str] | None = None) -> int:
             device=device_str,
             checkpoint_dir=checkpoint_dir,
             log_dir=log_dir,
-            early_stopping_patience=train_defaults.get("early_stopping_patience", 3),
+            early_stopping_patience=early_stopping_patience,
+            early_stopping_enabled=early_stopping_enabled,
             early_stopping_min_delta=train_defaults.get("early_stopping_min_delta", 0.001),
             unfreeze_epoch=unfreeze_epoch,
             monitor_metric=monitor_metric,
@@ -277,7 +297,10 @@ def main(argv: list[str] | None = None) -> int:
         history_path = Path(log_dir) / "history.json"
         history_path.parent.mkdir(parents=True, exist_ok=True)
         history_path.write_text(json.dumps(summary["history"], indent=2) + "\n", encoding="utf-8")
-        print("\n--- Training Complete ---")
+        if trainer.early_stopping.should_stop:
+            print(f"\n--- Training stopped early at epoch {summary['history'][-1]['epoch']} of {epochs} ---")
+        else:
+            print(f"\n--- Training Complete: epoch {epochs} reached ---")
         if summary["best_val_loss"] is not None:
             print(f"Selected checkpoint validation loss: {summary['best_val_loss']:.4f}")
         else:

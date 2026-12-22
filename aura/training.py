@@ -49,6 +49,7 @@ class EarlyStopping:
         patience: int = 3,
         min_delta: float = 0.001,
         mode: str = "min",
+        enabled: bool = True,
     ) -> None:
         """Initialize early stopping.
 
@@ -56,12 +57,17 @@ class EarlyStopping:
             patience: Number of epochs with no improvement after which training is stopped.
             min_delta: Minimum change in monitored metric to qualify as an improvement.
             mode: One of 'min' (e.g., loss) or 'max' (e.g., accuracy).
+            enabled: Whether a plateau should stop training. Best-score tracking
+                remains active when disabled.
         """
         if mode not in {"min", "max"}:
             raise ValueError("mode must be either 'min' or 'max'")
+        if patience < 1 or min_delta < 0:
+            raise ValueError("Patience must be positive and min_delta must be nonnegative.")
         self.patience = patience
         self.min_delta = min_delta
         self.mode = mode
+        self.enabled = enabled
         self.counter = 0
         self.best_score: float | None = None
         self.should_stop = False
@@ -80,12 +86,15 @@ class EarlyStopping:
         if improved:
             self.best_score = current_val
             self.counter = 0
+            self.should_stop = False
             return True
         else:
             self.counter += 1
-            LOGGER.info("EarlyStopping counter: %d out of %d", self.counter, self.patience)
-            if self.counter >= self.patience:
-                self.should_stop = True
+            if self.enabled:
+                LOGGER.info("EarlyStopping counter: %d out of %d", self.counter, self.patience)
+            else:
+                LOGGER.info("Validation plateau: %d epoch(s); early stopping disabled.", self.counter)
+            self.should_stop = self.enabled and self.counter >= self.patience
             return False
 
 
@@ -254,6 +263,7 @@ class Trainer:
         unfreeze_epoch: int | None = None,
         monitor_metric: str = "val_f1",
         dataset_fingerprint: str | None = None,
+        early_stopping_enabled: bool = True,
     ) -> None:
         self.model = model
         self.train_dataloader = train_dataloader
@@ -269,7 +279,8 @@ class Trainer:
         self.checkpoint_manager = CheckpointManager(checkpoint_dir)
         stopping_mode = "max" if monitor_metric in {"val_f1", "val_acc"} else "min"
         self.early_stopping = EarlyStopping(
-            patience=early_stopping_patience, min_delta=early_stopping_min_delta, mode=stopping_mode
+            patience=early_stopping_patience, min_delta=early_stopping_min_delta,
+            mode=stopping_mode, enabled=early_stopping_enabled
         )
         self.history: list[dict[str, Any]] = []
         self.pending_validation: tuple[int, MetricsSummary] | None = None
@@ -338,6 +349,11 @@ class Trainer:
             self.best_loss = state["best_loss"]
             self.early_stopping.best_score = state["best_score"]
             self.early_stopping.counter = state["stop_counter"]
+            LOGGER.info(
+                "Restored validation plateau counter: %d; early stopping %s.",
+                self.early_stopping.counter,
+                "enabled" if self.early_stopping.enabled else "disabled",
+            )
             self.state_machine.best_metric_value = state["best_score"]
             if "cpu_rng_state" in state:
                 torch.set_rng_state(state["cpu_rng_state"].cpu())
@@ -389,6 +405,8 @@ class Trainer:
             "best_loss": self.best_loss,
             "best_score": self.early_stopping.best_score,
             "stop_counter": self.early_stopping.counter,
+            "early_stopping_enabled": self.early_stopping.enabled,
+            "early_stopping_patience": self.early_stopping.patience,
             "history": self.history,
             "cpu_rng_state": torch.get_rng_state() if _TORCH_AVAILABLE else None,
             "cuda_rng_states": torch.cuda.get_rng_state_all()
@@ -476,6 +494,13 @@ class Trainer:
     def fit(self, start_epoch: int = 1) -> dict[str, Any]:
         """Execute full training and validation across epochs."""
         LOGGER.info("Starting VideoMAE training from epoch %d to %d on device: %s", start_epoch, self.epochs, self.device)
+        if self.val_dataloader is not None:
+            LOGGER.info(
+                "Early stopping %s; best checkpoint selection monitors %s.",
+                f"enabled (patience {self.early_stopping.patience})"
+                if self.early_stopping.enabled else "disabled (run to requested epoch target)",
+                self.monitor_metric,
+            )
         try:
             if not 1 <= start_epoch <= self.epochs:
                 raise ValueError(f"No epochs to train: --epochs must be at least {start_epoch}.")

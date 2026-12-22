@@ -7,6 +7,7 @@ weight_decay: 0.01
 freeze_backbone: true
 unfreeze_epoch: null
 dropout_rate: 0.1
+early_stopping_enabled: false       # Finish the requested epoch count by default.
 early_stopping_patience: 3
 early_stopping_min_delta: 0.001
 save_top_k: 1

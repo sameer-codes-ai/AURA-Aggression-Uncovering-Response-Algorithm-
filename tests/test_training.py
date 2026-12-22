@@ -31,6 +31,29 @@ def test_early_stopping_max_mode() -> None:
     assert stopper.should_stop is True
 
 
+def test_disabled_early_stopping_keeps_tracking_best_metric() -> None:
+    stopper = EarlyStopping(patience=3, mode="max", enabled=False)
+    assert stopper.step(0.25) is True
+    stopper.counter = 11  # Restored from an earlier run.
+    assert stopper.step(0.23) is False
+    assert stopper.counter == 12
+    assert not stopper.should_stop
+    assert stopper.step(0.27) is True
+    assert stopper.best_score == 0.27
+    assert stopper.counter == 0
+
+
+def test_cli_fixed_epoch_default_and_overrides() -> None:
+    from scripts.train import build_parser, load_train_settings
+
+    parser = build_parser()
+    defaults = parser.parse_args([])
+    assert defaults.early_stopping is None
+    assert load_train_settings(defaults.train_config)["early_stopping_enabled"] is False
+    assert parser.parse_args(["--early-stopping"]).early_stopping is True
+    assert parser.parse_args(["--no-early-stopping"]).early_stopping is False
+
+
 def test_checkpoint_manager_save(tmp_path: Path) -> None:
     manager = CheckpointManager(tmp_path)
     checkpoint_file = manager.save_checkpoint(
