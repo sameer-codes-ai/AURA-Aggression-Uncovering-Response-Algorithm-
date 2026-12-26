@@ -359,21 +359,27 @@ def run_dashboard_server(
         except Exception as error:
             LOGGER.warning("Could not load model checkpoint: %s", error)
 
-    AURADashboardHandler.checkpoint_path = Path(checkpoint_path) if checkpoint_path else None
-    AURADashboardHandler.checkpoint_epoch = epoch if engine else None
-    AURADashboardHandler.checkpoint_mtime_ns = (
+    # Bind a fresh handler class to each server. A stopped server or a worker
+    # still finishing its last request must not affect another server's state.
+    class Handler(AURADashboardHandler):
+        server_state_machine = ServerStateMachine()
+        inference_lock = Lock()
+
+    Handler.checkpoint_path = Path(checkpoint_path) if checkpoint_path else None
+    Handler.checkpoint_epoch = epoch if engine else None
+    Handler.checkpoint_mtime_ns = (
         Path(checkpoint_path).stat().st_mtime_ns if engine is not None else None
     )
-    AURADashboardHandler.metrics_path = Path(metrics_path) if metrics_path else None
-    AURADashboardHandler.dataset_config = dataset_config
-    AURADashboardHandler.inference_engine = engine
-    AURADashboardHandler.device = device
+    Handler.metrics_path = Path(metrics_path) if metrics_path else None
+    Handler.dataset_config = dataset_config
+    Handler.inference_engine = engine
+    Handler.device = device
     if engine is not None:
-        AURADashboardHandler.server_state_machine.set_ready(str(checkpoint_path) if checkpoint_path else None)
+        Handler.server_state_machine.set_ready(str(checkpoint_path) if checkpoint_path else None)
     else:
-        AURADashboardHandler.server_state_machine.set_uninitialized()
+        Handler.server_state_machine.set_uninitialized()
 
-    server = AURADashboardServer((host, port), AURADashboardHandler)
+    server = AURADashboardServer((host, port), Handler)
     url = f"http://{host}:{server.server_port}"
     print(f"\n=======================================================")
     print(f"  AURA Aggression Detection Web Dashboard Online")
@@ -387,4 +393,4 @@ def run_dashboard_server(
         except KeyboardInterrupt:
             print("\nShutting down dashboard server...")
         finally:
-            AURADashboardHandler.server_state_machine.stop()
+            Handler.server_state_machine.stop()

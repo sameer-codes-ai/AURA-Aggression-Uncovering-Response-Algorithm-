@@ -84,6 +84,25 @@ def test_dashboard_refuses_non_loopback_host() -> None:
         run_dashboard_server(host="0.0.0.0")
 
 
+def test_dashboard_restart_uses_independent_server_state(monkeypatch) -> None:
+    from aura.state import ServerState
+    from aura.web.app import AURADashboardServer
+
+    handlers = []
+
+    def inspect_server(server):
+        handler = server.RequestHandlerClass
+        assert handler.server_state_machine.state == ServerState.UNINITIALIZED
+        handlers.append(handler)
+
+    monkeypatch.setattr(AURADashboardServer, "serve_forever", inspect_server)
+    for _ in range(2):
+        run_dashboard_server(port=0, device="cpu")
+        assert handlers[-1].server_state_machine.state == ServerState.STOPPED
+    assert handlers[0].server_state_machine is not handlers[1].server_state_machine
+    assert handlers[0].inference_lock is not handlers[1].inference_lock
+
+
 def test_dashboard_rejects_external_host_and_origin() -> None:
     for request in (
         b"GET /api/status HTTP/1.1\r\nHost: outside.example\r\n\r\n",

@@ -6,6 +6,7 @@ const pct = n => (n * 100).toFixed(1) + "%";
 const tones = ["#50e5c0", "#ff838e", "#a69bff", "#ffc16e", "#78b8ff", "#e78aea",
   "#78d5fc", "#ff9368", "#e8db76", "#f99ebd", "#92c88c", "#c09cf4"];
 let model = null;
+let checkingStatus = false;
 let camera = null;
 let pendingClip = null;
 let requesting = false;
@@ -30,8 +31,15 @@ function elapsed(started) {
 }
 
 async function api(path, options) {
-  const response = await fetch("/api/" + path, options);
-  const data = await response.json();
+  let response, data;
+  try {
+    response = await fetch("/api/" + path, options);
+    data = await response.json();
+  } catch (error) {
+    if (path !== "status") offline();
+    throw error;
+  }
+  if (response.status === 503 && path !== "status") connect();
   if (!response.ok || data.error) throw new Error(data.error || "Request failed.");
   return data;
 }
@@ -64,11 +72,36 @@ function updateControls() {
     icon("camera") + (requesting ? "Connecting…" : uploading ? "Video busy" : "Start camera");
 }
 
+function offline() {
+  model = null;
+  stopCamera();
+  renderLive(null);
+  $("system-status-text").textContent = "Offline";
+  $("model-note").textContent = "The local server is unavailable. Restart it and try again.";
+  for (const id of ["device", "epoch", "shape", "classes"]) $(id).textContent = "—";
+  document.body.classList.remove("ready");
+  $("alert").hidden = false;
+  $("report").hidden = $("download-report").hidden = true;
+  $("report-empty").hidden = false;
+  $("report-empty").textContent = "The local server is offline.";
+  updateControls();
+}
+
 async function connect() {
+  if (checkingStatus) return;
+  checkingStatus = true;
   $("retry").disabled = true;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
   try {
-    const data = await api("status");
+    const data = await api("status", {signal: controller.signal});
     if (data.status !== "online") throw new Error("Offline");
+    // A successful heartbeat must not reset live scores or restart capture.
+    if (model && data.model_loaded && model.checkpoint === data.checkpoint &&
+        model.epoch === data.epoch && model.image_size === data.image_size &&
+        model.clip_length === data.clip_length && model.device === data.device &&
+        JSON.stringify(model.labels) === JSON.stringify(data.labels)) return;
+    stopCamera();
     model = data.model_loaded ? data : null;
     $("device").textContent = data.device?.toUpperCase() || "—";
     $("epoch").textContent = model?.epoch ? "Epoch " + model.epoch : model ? "Custom" : "Unavailable";
@@ -83,16 +116,16 @@ async function connect() {
       logEvent("info", "No model loaded", "error");
     }
     renderLive(null);
-  } catch {
-    model = null;
-    $("system-status-text").textContent = "Offline";
-    $("model-note").textContent = "The local server is unavailable. Restart it and try again.";
-  } finally {
     document.body.classList.toggle("ready", !!model);
     $("alert").hidden = !!model;
-    $("retry").disabled = false;
     updateControls();
     if (!$("analytics").hidden) loadMetrics();
+  } catch {
+    offline();
+  } finally {
+    clearTimeout(timeout);
+    checkingStatus = false;
+    $("retry").disabled = false;
   }
 }
 $("retry").onclick = connect;
@@ -419,3 +452,5 @@ function renderTable() {
 $("sort").onchange = renderTable;
 updateLog();
 connect();
+setInterval(() => { if (model && !document.hidden) connect(); }, 10000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) connect(); });
