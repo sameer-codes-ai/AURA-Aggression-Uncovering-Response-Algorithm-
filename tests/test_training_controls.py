@@ -48,3 +48,24 @@ def test_macro_f1_counts_classes_missing_from_batch():
     tracker.update(0.0, torch.eye(3)[:2], torch.tensor([0, 1]))
     expected = compute_metrics([0, 1], [0, 1], target_names=["a", "b", "c"])
     assert tracker.get_summary().macro_f1 == expected.f1_macro == pytest.approx(2 / 3)
+
+
+def test_ranking_ignores_patience_threshold_and_preserves_top_k(tmp_path, monkeypatch):
+    from aura.training import MetricsSummary
+
+    trainer = Trainer(Tiny(), batches(), batches(), epochs=3, save_top_k=2,
+                      early_stopping_enabled=False, early_stopping_min_delta=0.001,
+                      checkpoint_dir=tmp_path, log_dir=tmp_path / "logs")
+    scores = iter([0.4, 0.4009, 0.4005])
+    monkeypatch.setattr(trainer, "validate", lambda: MetricsSummary(1., .5, 3, 0., next(scores)))
+    trainer.fit()
+    assert torch.load(tmp_path / "best.pt", weights_only=True)["epoch"] == 2
+    assert torch.load(tmp_path / "best-2.pt", weights_only=True)["epoch"] == 3
+    assert not (tmp_path / "best-3.pt").exists()
+    assert trainer.early_stopping.counter == 2
+    other = Trainer(Tiny(), batches(), batches(), checkpoint_dir=tmp_path / "new",
+                    log_dir=tmp_path / "logs")
+    with pytest.raises(ValueError, match="same checkpoint directory"):
+        other.resume(tmp_path / "latest.pt")
+    if other.writer is not None:
+        other.writer.close()

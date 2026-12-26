@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, field
 import json
 import logging
 import math
+import shutil
 from pathlib import Path
 import time
 from typing import Any, Callable
@@ -270,6 +271,7 @@ class Trainer:
         early_stopping_enabled: bool = True,
         gradient_accumulation_steps: int = 1,
         max_grad_norm: float | None = None,
+        save_top_k: int = 1,
     ) -> None:
         self.model = model
         self.train_dataloader = train_dataloader
@@ -287,6 +289,10 @@ class Trainer:
             raise ValueError("max_grad_norm must be positive or null.")
         self.gradient_accumulation_steps = gradient_accumulation_steps
         self.max_grad_norm = max_grad_norm
+        if type(save_top_k) is not int or save_top_k < 1:
+            raise ValueError("save_top_k must be a positive integer.")
+        self.save_top_k = save_top_k
+        self.selected_score: float | None = None
 
         self.checkpoint_manager = CheckpointManager(checkpoint_dir)
         stopping_mode = "max" if monitor_metric in {"val_f1", "val_acc"} else "min"
@@ -332,6 +338,8 @@ class Trainer:
 
     def resume(self, path: str | Path) -> int:
         """Restore optimizer, epoch and early-stopping state as well as the weights."""
+        if Path(path).resolve().parent != self.checkpoint_manager.checkpoint_dir:
+            raise ValueError("Resume in the same checkpoint directory to preserve ranked checkpoints.")
         checkpoint = self.checkpoint_manager.load_checkpoint(path, self.model, device=self.device)
         epoch = int(checkpoint.get("epoch", 0))
         state = (checkpoint.get("config") or {}).get("trainer")
@@ -367,7 +375,10 @@ class Trainer:
                 self.early_stopping.counter,
                 "enabled" if self.early_stopping.enabled else "disabled",
             )
-            self.state_machine.best_metric_value = state["best_score"]
+            self.selected_score = state.get("selected_score", state["best_score"])
+            self.state_machine.best_metric_value = self.selected_score
+            if self.selected_score is not None and not (self.checkpoint_manager.checkpoint_dir / "best.pt").is_file():
+                raise ValueError("Missing best.pt. Restore the run's original best checkpoint before resuming.")
             if "cpu_rng_state" in state:
                 torch.set_rng_state(state["cpu_rng_state"].cpu())
             if self.device.type == "cuda" and state.get("cuda_rng_states"):
@@ -417,6 +428,7 @@ class Trainer:
             "optimizer_names": optimizer_names,
             "best_loss": self.best_loss,
             "best_score": self.early_stopping.best_score,
+            "selected_score": self.selected_score,
             "stop_counter": self.early_stopping.counter,
             "early_stopping_enabled": self.early_stopping.enabled,
             "early_stopping_patience": self.early_stopping.patience,
@@ -520,6 +532,45 @@ class Trainer:
 
         return tracker.get_summary()
 
+    def _save_ranked(self, epoch: int, metrics: dict[str, Any]) -> None:
+        """Rank by strict score; patience must not hide a small improvement."""
+        validation = self.val_dataloader is not None
+        key = self.monitor_metric if validation else "train_loss"
+        value = metrics[key]
+        if not math.isfinite(value):
+            raise ValueError(f"Non-finite checkpoint metric: {key}")
+        if validation:
+            self.early_stopping.step(value)
+        direction = -1 if key in {"val_f1", "val_acc"} else 1
+        rank = 1 + sum(direction * row[key] <= direction * value for row in self.history[:-1])
+        if self.selected_score is not None and direction * value >= direction * self.selected_score:
+            rank = max(rank, 2)
+        if rank == 1:
+            self.selected_score = value
+            self.best_loss = metrics["val_loss" if validation else "train_loss"]
+        self.state_machine.start_checkpoint(is_best=rank == 1, metric=value)
+        if rank > self.save_top_k:
+            return
+
+        def filename(position: int) -> str:
+            return "best.pt" if position == 1 else f"best-{position}.pt"
+
+        directory = self.checkpoint_manager.checkpoint_dir
+        for position in range(min(self.save_top_k, len(self.history)), rank, -1):
+            source = directory / filename(position - 1)
+            if source.is_file():
+                target = directory / filename(position)
+                partial = target.with_name(f".{target.name}.{uuid4().hex}.partial")
+                try:
+                    shutil.copyfile(source, partial)
+                    partial.replace(target)
+                finally:
+                    partial.unlink(missing_ok=True)
+        self.checkpoint_manager.save_checkpoint(
+            filename(rank), self.model, self.optimizer, self.scheduler,
+            epoch=epoch, metrics=metrics, extra_config=self._checkpoint_config(),
+        )
+
     def fit(self, start_epoch: int = 1) -> dict[str, Any]:
         """Execute full training and validation across epochs."""
         LOGGER.info("Starting VideoMAE training from epoch %d to %d on device: %s", start_epoch, self.epochs, self.device)
@@ -594,46 +645,7 @@ class Trainer:
                         self.writer.add_scalar("Accuracy/val", val_summary.accuracy, epoch)
                         self.writer.add_scalar("F1_Macro/val", val_summary.macro_f1, epoch)
 
-                if self.val_dataloader is not None:
-                    monitor_val = (
-                        val_summary.macro_f1
-                        if self.monitor_metric == "val_f1"
-                        else (val_summary.accuracy if self.monitor_metric == "val_acc" else val_summary.loss)
-                    )
-                    is_best = self.early_stopping.step(monitor_val)
-                    if is_best:
-                        self.best_loss = val_summary.loss
-                        self.state_machine.start_checkpoint(is_best=True, metric=monitor_val)
-                        self.checkpoint_manager.save_checkpoint(
-                            "best.pt",
-                            self.model,
-                            self.optimizer,
-                            self.scheduler,
-                            epoch=epoch,
-                            metrics=metrics,
-                            extra_config=self._checkpoint_config(),
-                        )
-                    if self.early_stopping.should_stop:
-                        LOGGER.info("Early stopping triggered at epoch %d.", epoch)
-                else:
-                    if train_summary.loss < self.best_loss:
-                        self.best_loss = train_summary.loss
-                        self.state_machine.start_checkpoint(is_best=True, metric=train_summary.loss)
-                        self.checkpoint_manager.save_checkpoint(
-                            "best.pt",
-                            self.model,
-                            self.optimizer,
-                            self.scheduler,
-                            epoch=epoch,
-                            metrics=metrics,
-                            extra_config=self._checkpoint_config(),
-                        )
-
-                if self.state_machine.current_state != TrainingState.CHECKPOINTING:
-                    self.state_machine.start_checkpoint(
-                        is_best=False,
-                        metric=monitor_val if self.val_dataloader is not None else train_summary.loss,
-                    )
+                self._save_ranked(epoch, metrics)
                 self.checkpoint_manager.save_checkpoint(
                     "latest.pt",
                     self.model,

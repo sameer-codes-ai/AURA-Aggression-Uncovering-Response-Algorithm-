@@ -285,6 +285,7 @@ def main(argv: list[str] | None = None) -> int:
             weight_decay=train_defaults.get("weight_decay", 0.01),
             gradient_accumulation_steps=train_defaults.get("gradient_accumulation_steps", 1),
             max_grad_norm=train_defaults.get("max_grad_norm"),
+            save_top_k=train_defaults.get("save_top_k", 1),
             device=device_str,
             checkpoint_dir=checkpoint_dir,
             log_dir=log_dir,
