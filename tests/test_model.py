@@ -19,12 +19,29 @@ def local_videomae(monkeypatch):
 
     from transformers import VideoMAEConfig, VideoMAEForVideoClassification
 
-    def create_local(_name, *, num_labels, id2label, label2id, **_kwargs):
-        return VideoMAEForVideoClassification(VideoMAEConfig(
+    load_weights = VideoMAEForVideoClassification.from_pretrained
+
+    def create_local(name, *, num_labels, id2label, label2id, **kwargs):
+        # Keep the real Transformers loading and conversion code in this test.
+        config = VideoMAEConfig(
             num_labels=num_labels, id2label=id2label, label2id=label2id,
             hidden_size=16, num_hidden_layers=2, num_attention_heads=4, intermediate_size=32,
             image_size=16, patch_size=8, num_frames=4,
-        ))
+        )
+        state = VideoMAEForVideoClassification(config).state_dict()
+        for layer in range(config.num_hidden_layers):
+            prefix = f"videomae.encoder.layer.{layer}.attention.attention."
+            if name == "native":
+                state[prefix + "key.bias"].fill_(0.25)
+                continue
+            del state[prefix + "key.bias"]
+            state[prefix + "q_bias"] = state.pop(prefix + "query.bias").fill_(layer + 1)
+            state[prefix + "v_bias"] = state.pop(prefix + "value.bias").fill_(-layer - 1)
+        if name == "missing":
+            del state[prefix + "q_bias"]
+        if name == "mismatch":
+            state[prefix + "value.weight"] = torch.ones(1, 1)
+        return load_weights(None, config=config, state_dict=state, **kwargs)
 
     monkeypatch.setattr(VideoMAEForVideoClassification, "from_pretrained", create_local)
 
@@ -62,8 +79,51 @@ def test_videomae_matches_saved_attention_layout() -> None:
     model = AURAVideoMAEClassifier(num_classes=12)
     keys = model.model.state_dict()
     for layer in range(2):
-        for projection in ("query", "key", "value"):
-            assert f"videomae.encoder.layer.{layer}.attention.attention.{projection}.bias" in keys
+        prefix = f"videomae.encoder.layer.{layer}.attention.attention."
+        assert (keys[prefix + "query.bias"] == layer + 1).all()
+        assert (keys[prefix + "value.bias"] == -layer - 1).all()
+        assert (keys[prefix + "key.bias"] == 0).all()
+
+
+@pytest.mark.skipif(not HAS_DEPENDENCIES, reason="PyTorch or Transformers not installed")
+@pytest.mark.parametrize("name", ["missing", "mismatch"])
+def test_partial_encoder_cannot_be_frozen(name) -> None:
+    with pytest.raises(ModelError, match="Incompatible VideoMAE backbone"):
+        AURAVideoMAEClassifier(pretrained_model_name_or_path=name)
+
+
+@pytest.mark.skipif(not HAS_DEPENDENCIES, reason="PyTorch or Transformers not installed")
+def test_native_bias_and_checkpoint_keys_survive_dropout() -> None:
+    model = AURAVideoMAEClassifier(pretrained_model_name_or_path="native", dropout_rate=1.0)
+    classifier = model.model.classifier
+    assert (model.model.videomae.encoder.layer[0].attention.attention.key.bias == 0.25).all()
+    assert set(classifier.state_dict()) == {"weight", "bias"}
+    features = torch.ones(2, classifier.in_features)
+    model.train()
+    assert torch.equal(classifier(features), classifier.bias.expand(2, -1))
+    model.eval()
+    expected = torch.nn.functional.linear(features, classifier.weight, classifier.bias)
+    assert torch.equal(classifier(features), expected)
+
+
+@pytest.mark.skipif(not HAS_DEPENDENCIES, reason="PyTorch or Transformers not installed")
+@pytest.mark.parametrize("smoothing", [0.0, 0.2])
+def test_focal_probability_excludes_weights_and_smoothing(smoothing) -> None:
+    model = AURAVideoMAEClassifier(
+        num_classes=2, class_weights=[2.0, 1.0], loss_type="focal",
+        label_smoothing=smoothing, focal_gamma=2.0,
+    )
+    logits = torch.tensor([[0.0, 0.0], [0.0, 1.0]], requires_grad=True)
+    labels = torch.tensor([0, 1])
+    ce = torch.nn.functional.cross_entropy(
+        logits, labels, weight=model.class_weights_tensor,
+        reduction="none", label_smoothing=smoothing,
+    )
+    p_true = torch.tensor([0.5, torch.sigmoid(torch.tensor(1.0)).item()])
+    loss = model.compute_loss(logits, labels)
+    torch.testing.assert_close(loss, ((1 - p_true).square() * ce).mean())
+    loss.backward()
+    assert torch.isfinite(logits.grad).all()
 
 
 def test_model_loss_computation_weighted_and_focal() -> None:

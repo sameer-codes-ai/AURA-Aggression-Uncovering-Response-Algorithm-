@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from functools import partial
 import logging
+import math
 from typing import Any
 
 LOGGER = logging.getLogger(__name__)
@@ -31,6 +33,47 @@ except ImportError as err:  # pragma: no cover
 
 class ModelError(RuntimeError):
     """Raised when model construction or forward pass fails."""
+
+
+# The original VideoMAE format stored Q/V biases beside the projections and
+# had no K bias. Transformers 5.14.1 instead uses three biased Linear modules.
+_ATTENTION_KEYS = {
+    r"\.attention\.attention\.q_bias$": ".attention.attention.query.bias",
+    r"\.attention\.attention\.v_bias$": ".attention.attention.value.bias",
+}
+
+
+def _validate_pretrained(model: Any, info: dict[str, Any]) -> None:
+    """Allow a new classification head, never silently freeze a partial encoder."""
+    params = dict(model.named_parameters())
+    key_biases = {k for k in params if k.endswith(".attention.attention.key.bias")}
+    missing = set(info["missing_keys"])
+    # Only the full legacy layout is expected to omit all K biases. Never
+    # overwrite any K bias actually supplied by a native checkpoint.
+    if key_biases and key_biases <= missing:
+        with torch.no_grad():
+            for name in key_biases:
+                params[name].zero_()
+        missing -= key_biases
+        LOGGER.info("Initialized %d implicit VideoMAE key biases to zero.", len(key_biases))
+
+    mismatched = {name for name, _, _ in info["mismatched_keys"]}
+    invalid = {
+        key for key in missing | mismatched
+        if not key.startswith(("classifier.", "fc_norm."))
+    }
+    invalid.update(
+        key for key in info["unexpected_keys"]
+        if key.startswith(("videomae.", "encoder.", "embeddings."))
+    )
+    if invalid or info["error_msgs"]:
+        details = ", ".join(sorted(invalid) + list(info["error_msgs"]))
+        raise ModelError(f"Incompatible VideoMAE backbone: {details}")
+
+
+def _dropout_features(module: Any, inputs: tuple[Any, ...], *, rate: float) -> torch.Tensor:
+    """Regularize classifier inputs without changing classifier.weight/bias keys."""
+    return torch.nn.functional.dropout(inputs[0], p=rate, training=module.training)
 
 
 class AURAVideoMAEClassifier(nn.Module):
@@ -67,7 +110,15 @@ class AURAVideoMAEClassifier(nn.Module):
         if label2id is None:
             label2id = {label: idx for idx, label in id2label.items()}
 
+        if not 0 <= dropout_rate <= 1:
+            raise ModelError("dropout_rate must be between zero and one.")
+        if not 0 <= label_smoothing <= 1:
+            raise ModelError("label_smoothing must be between zero and one.")
+        if not math.isfinite(focal_gamma) or focal_gamma < 0:
+            raise ModelError("focal_gamma must be finite and nonnegative.")
+
         self.num_classes = num_classes
+        self.dropout_rate = dropout_rate
         self.freeze_backbone_flag = freeze_backbone
         self.loss_type = loss_type
         self.label_smoothing = label_smoothing
@@ -86,24 +137,25 @@ class AURAVideoMAEClassifier(nn.Module):
             self.class_weights_tensor = None
 
         try:
-            self.model = VideoMAEForVideoClassification.from_pretrained(
+            self.model, loading_info = VideoMAEForVideoClassification.from_pretrained(
                 pretrained_model_name_or_path,
                 num_labels=num_classes,
                 id2label=id2label,
                 label2id=label2id,
                 ignore_mismatched_sizes=True,
+                key_mapping=_ATTENTION_KEYS,
+                output_loading_info=True,
             )
         except Exception as error:
             raise ModelError(
                 f"Failed to load VideoMAE model {pretrained_model_name_or_path!r}: {error}"
             ) from error
 
-        # Set classifier dropout if supported
-        if hasattr(self.model, "classifier") and hasattr(self.model.classifier, "dropout"):
-            if isinstance(self.model.classifier, nn.Sequential):
-                for module in self.model.classifier:
-                    if isinstance(module, nn.Dropout):
-                        module.p = dropout_rate
+        _validate_pretrained(self.model, loading_info)
+        if dropout_rate:
+            self.model.classifier.register_forward_pre_hook(
+                partial(_dropout_features, rate=dropout_rate)
+            )
 
         if freeze_backbone:
             self.freeze_backbone()
@@ -178,7 +230,9 @@ class AURAVideoMAEClassifier(nn.Module):
                 reduction="none",
                 label_smoothing=self.label_smoothing,
             )
-            pt = torch.exp(-ce)
+            # Weighting and label smoothing belong to the loss only; neither
+            # should change the likelihood used by the focal modulation.
+            pt = logits.softmax(dim=1).gather(1, labels.unsqueeze(1)).squeeze(1)
             focal = ((1.0 - pt) ** self.focal_gamma) * ce
             return focal.mean()
         elif self.loss_type == "weighted_ce" and weights is not None:
