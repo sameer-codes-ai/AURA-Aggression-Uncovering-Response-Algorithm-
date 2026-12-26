@@ -5,8 +5,20 @@ import torch
 
 from aura.provenance import LEGACY_LABELS, validate_checkpoint
 from aura.training import CheckpointManager, Trainer
-from scripts.train import check_run_paths
+from scripts.train import check_run_paths, legacy_resume_defaults
 from tests.test_training_controls import Tiny, batches
+
+
+def test_legacy_resume_preserves_optimizer_and_effective_defaults():
+    state = {"optimizer_state_dict": {"param_groups": [{"lr": 0.002, "weight_decay": 0.02}]}}
+    defaults = {"max_grad_norm": 1.0, "dropout_rate": 0.1}
+    with pytest.raises(ValueError, match="learning rate"):
+        legacy_resume_defaults(state, defaults, 0.01)
+    assert legacy_resume_defaults(state, defaults, None) == 0.002
+    assert defaults["weight_decay"] == 0.02
+    assert defaults["max_grad_norm"] is None
+    assert defaults["dropout_rate"] == 0.0
+    assert defaults["gradient_accumulation_steps"] == 1
 
 
 def test_checkpoint_rejects_label_order_and_geometry_changes(tmp_path):

@@ -152,6 +152,18 @@ def check_run_paths(checkpoints: Path, logs: Path, resume: Path | None) -> None:
         raise ValueError("Existing run detected. Use new checkpoint and log directories or --resume.")
 
 
+def legacy_resume_defaults(saved: dict[str, Any], defaults: dict[str, Any], lr: float | None) -> float:
+    """Keep historical runs numerically compatible across repeated resumes."""
+    groups = (saved.get("optimizer_state_dict") or {}).get("param_groups", [])
+    stored_lr = groups[0]["lr"] if groups else defaults.get("learning_rate", 5e-5)
+    if lr is not None and lr != stored_lr:
+        raise ValueError("Cannot override the legacy optimizer learning rate when resuming.")
+    if groups:
+        defaults["weight_decay"] = groups[0].get("weight_decay", 0.01)
+    defaults.update(dropout_rate=0.0, max_grad_norm=None, gradient_accumulation_steps=1, save_top_k=1)
+    return stored_lr
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run VideoMAE fine-tuning training pipeline."""
     parser = build_parser()
@@ -211,7 +223,7 @@ def main(argv: list[str] | None = None) -> int:
                 fingerprint = saved_id
             elif saved_id or fingerprint:
                 raise ValueError("Resume requires the original split manifest.")
-            legacy = "experiment" not in state
+            legacy = "experiment" not in state or state["experiment"].get("legacy", False)
             if legacy and any(option is None for option in (
                 args.batch_size, args.loss_type, args.class_weights, args.balanced_sampling
             )):
@@ -219,7 +231,7 @@ def main(argv: list[str] | None = None) -> int:
                                  "--class-weights and --[no-]balanced-sampling settings.")
             if legacy:
                 LOGGER.warning("Legacy resume: preserving zero classifier dropout and no gradient clipping.")
-                train_defaults.update(dropout_rate=0.0, max_grad_norm=None)
+                learning_rate = legacy_resume_defaults(saved, train_defaults, args.lr)
             del saved
         model_name = train_defaults.get("pretrained_model_name", "MCG-NJU/videomae-base")
 
@@ -345,11 +357,16 @@ def main(argv: list[str] | None = None) -> int:
             unfreeze_epoch=unfreeze_epoch,
             monitor_metric=monitor_metric,
             dataset_fingerprint=fingerprint,
-            experiment={"pretrained_model": model_name, "seed": args.seed,
+            experiment={"pretrained_model": model_name, "seed": args.seed, "legacy": legacy,
                         "class_weights_mode": class_weights_mode, "balanced_sampling": balanced_sampling},
         )
 
-        start_epoch = trainer.resume(args.resume) if args.resume else 1
+        try:
+            start_epoch = trainer.resume(args.resume) if args.resume else 1
+        except Exception:
+            if trainer.writer is not None:
+                trainer.writer.close()
+            raise
         summary = trainer.fit(start_epoch=start_epoch)
         history_path = Path(log_dir) / "history.json"
         history_path.parent.mkdir(parents=True, exist_ok=True)
