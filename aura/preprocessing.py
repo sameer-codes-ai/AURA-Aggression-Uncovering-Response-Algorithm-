@@ -71,6 +71,12 @@ def process_samples(
 ) -> ProcessingSummary:
     """Resize and write samples, isolating recoverable per-sample failures."""
     items = list(samples)
+    destinations: set[Path] = set()
+    for item in items:
+        path = output_clip_path(config, item)
+        if path in destinations:
+            raise PreprocessingError(f"Multiple input videos resolve to the same clip: {path}")
+        destinations.add(path)
     if workers < 1:
         raise ValueError("workers must be at least 1")
     if dry_run:

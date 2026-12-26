@@ -198,21 +198,28 @@ def _ucf_samples(config: DatasetConfig, source: SourceConfig) -> Iterable[VideoS
         )
 
 
+def read_video_labels(config: DatasetConfig, path: Path) -> dict[str, str]:
+    """Parse the explicit ShanghaiTech ground truth for raw and prepared videos."""
+    if not path.is_file():
+        raise DatasetLayoutError(f"ShanghaiTech labels CSV not found: {path}")
+    annotations: dict[str, str] = {}
+    with path.open(encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        if not {"video_id", "label"}.issubset(reader.fieldnames or []):
+            raise DatasetLayoutError("ShanghaiTech labels CSV requires video_id and label columns.")
+        for row in reader:
+            video_id = (row["video_id"] or "").strip()
+            label = (row["label"] or "").strip()
+            if not video_id or not label or video_id in annotations:
+                raise DatasetLayoutError(f"Invalid or duplicate ShanghaiTech label on line {reader.line_num}.")
+            annotations[video_id] = config.canonical_label(label)
+    return annotations
+
+
 def _shanghaitech_samples(config: DatasetConfig, source: SourceConfig) -> Iterable[VideoSample]:
     annotations: dict[str, str] = {}
     if source.labels_file is not None:
-        if not source.labels_file.is_file():
-            raise DatasetLayoutError(f"ShanghaiTech labels CSV not found: {source.labels_file}")
-        with source.labels_file.open(encoding="utf-8-sig", newline="") as handle:
-            reader = csv.DictReader(handle)
-            if not {"video_id", "label"}.issubset(reader.fieldnames or []):
-                raise DatasetLayoutError("ShanghaiTech labels CSV requires video_id and label columns.")
-            for row in reader:
-                video_id = (row["video_id"] or "").strip()
-                label = (row["label"] or "").strip()
-                if not video_id or not label or video_id in annotations:
-                    raise DatasetLayoutError(f"Invalid or duplicate ShanghaiTech label on line {reader.line_num}.")
-                annotations[video_id] = config.canonical_label(label)
+        annotations = read_video_labels(config, source.labels_file)
     elif not source.default_label:
         raise DatasetLayoutError(
             f"ShanghaiTech source {source.name!r} requires a labels_file."
@@ -242,11 +249,13 @@ def _video_file_samples(config: DatasetConfig, source: SourceConfig) -> Iterable
     if not source.default_label:
         raise DatasetLayoutError(f"Video-file source {source.name!r} requires default_label.")
     for video in sorted(
-        (item for item in source.path.rglob("*") if item.suffix.casefold() in VIDEO_EXTENSIONS),
+        (item for item in source.path.rglob("*")
+         if item.is_file() and item.suffix.casefold() in VIDEO_EXTENSIONS),
         key=_path_key,
     ):
         yield VideoSample(
-            source.name, source.split, source.default_label, video.stem, "video", video
+            source.name, source.split, source.default_label,
+            video.relative_to(source.path).as_posix(), "video", video
         )
 
 

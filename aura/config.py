@@ -61,8 +61,9 @@ class DatasetConfig:
         labels = _string_int_mapping(raw.get("labels"), "labels")
         if not labels:
             raise ConfigurationError("At least one unified label must be configured.")
-        if len(set(labels.values())) != len(labels):
-            raise ConfigurationError("Each unified label must have a unique numeric identifier.")
+        if (any(type(value) is not int for value in labels.values())
+                or set(labels.values()) != set(range(len(labels)))):
+            raise ConfigurationError("Label IDs must be unique contiguous integers starting at zero.")
 
         aliases = _string_mapping(raw.get("label_aliases", {}), "label_aliases")
         normalized_aliases = {normalize_label(key): value for key, value in aliases.items()}

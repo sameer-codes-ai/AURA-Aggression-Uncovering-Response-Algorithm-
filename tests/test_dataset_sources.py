@@ -3,9 +3,37 @@ from __future__ import annotations
 from pathlib import Path
 
 from PIL import Image
+import pytest
 
 from aura.config import DatasetConfig
 from aura.dataset_sources import inspect_sources, iter_all_samples, organize_ucf_frames
+from aura.preprocessing import PreprocessingError, process_samples
+
+
+def test_recursive_source_ids_include_directory_and_extension(tmp_path: Path) -> None:
+    yaml = _write_config(tmp_path)
+    yaml.write_text(
+        "labels: {Normal: 0}\nsources:\n  cameras:\n    type: video_files\n"
+        "    path: cameras\n    default_label: Normal\n", encoding="utf-8"
+    )
+    for name in ("one/feed.mp4", "two/feed.mp4", "one/feed.avi"):
+        video = tmp_path / "cameras" / name
+        video.parent.mkdir(parents=True, exist_ok=True)
+        video.touch()
+    config = DatasetConfig.load(yaml)
+    videos = list(iter_all_samples(config))
+    plan = process_samples(config, videos, dry_run=True)
+    assert len({result.output_path for result in plan.results}) == 3
+    with pytest.raises(PreprocessingError, match="same clip"):
+        process_samples(config, [videos[0], videos[0]], workers=2)
+
+
+@pytest.mark.parametrize("ids", ["0, Abuse: 2", "-1", "true"])
+def test_config_rejects_invalid_class_ids(tmp_path: Path, ids: str) -> None:
+    yaml = _write_config(tmp_path)
+    yaml.write_text("labels: {Normal: " + ids + "}", encoding="utf-8")
+    with pytest.raises(ValueError, match="contiguous"):
+        DatasetConfig.load(yaml)
 
 
 def _write_image(path: Path, color: tuple[int, int, int]) -> None:
