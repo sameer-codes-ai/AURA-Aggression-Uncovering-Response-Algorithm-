@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import logging
 from pathlib import Path
@@ -17,7 +18,7 @@ from aura.config import ConfigurationError, DatasetConfig
 from aura.dataset import AURAVideoDataset, DatasetLoadError, create_dataloader
 from aura.dataset_sources import DatasetLayoutError, inspect_sources, iter_all_samples, organize_ucf_frames
 from aura.preprocessing import process_samples
-from aura.splits import MANIFEST_NAME, build_splits, write_splits
+from aura.splits import MANIFEST_NAME, build_manifest, write_manifest
 
 LOGGER = logging.getLogger(__name__)
 
@@ -56,10 +57,15 @@ def build_parser() -> argparse.ArgumentParser:
     split_parser.add_argument("--test-fraction", type=float, default=0.15)
     split_parser.add_argument("--dry-run", action="store_true")
     split_parser.add_argument("--overwrite", action="store_true")
+    split_parser.add_argument("--clean", action="store_true",
+                              help="Validate, deduplicate and quarantine conflicting clips (default).")
+    split_parser.add_argument("--manifest", type=Path,
+                              help="New JSON manifest path (default: processed/splits.json).")
 
     verify_parser = subparsers.add_parser("verify-loader", help="Validate loading processed clips with AURAVideoDataset.")
     verify_parser.add_argument("--split", default="train", help="Dataset split to verify (default: train).")
     verify_parser.add_argument("--batch-size", type=int, default=4, help="DataLoader batch size (default: 4).")
+    verify_parser.add_argument("--manifest", type=Path, help="Split manifest to verify.")
     return parser
 
 
@@ -105,19 +111,26 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"PLAN  {result.output_path}")
             return 1 if summary.failed else 0
         if args.command == "split":
-            root = config.processed_dir
+            target = args.manifest or config.processed_dir / MANIFEST_NAME
+            if target.suffix.casefold() != ".json" or target.name.casefold() == "metadata.json":
+                raise ValueError("Choose a JSON manifest path other than a clip metadata file.")
             settings = dict(seed=args.seed, val_fraction=args.val_fraction,
                             test_fraction=args.test_fraction)
-            if not args.dry_run and not args.overwrite and (root / MANIFEST_NAME).exists():
-                raise ValueError("Split manifest already exists. Use --overwrite to repartition.")
-            splits = build_splits(root, **settings)
-            for name, paths in splits.items():
+            if not args.dry_run and not args.overwrite and target.exists():
+                raise ValueError("Split manifest already exists. Choose another --manifest or use --overwrite.")
+            print("Verifying processed clips and checking for identical frames...", flush=True)
+            manifest = build_manifest(config, **settings)
+            for name, paths in manifest["splits"].items():
                 print(f"{name}: {len(paths)} clips")
+            reasons = Counter(item["reason"] for item in manifest["excluded"].values())
+            for reason, count in sorted(reasons.items()):
+                print(f"Excluded ({reason}): {count} clips")
             if not args.dry_run:
-                print(f"Saved split assignments to {write_splits(root, splits, **settings)}")
+                write_manifest(target, manifest, overwrite=args.overwrite)
+                print(f"Saved verified split assignments to {target}")
             return 0
         if args.command == "verify-loader":
-            return _verify_loader(config, args.split, args.batch_size)
+            return _verify_loader(config, args.split, args.batch_size, args.manifest)
     except (ConfigurationError, DatasetLayoutError, OSError, ValueError) as error:
         LOGGER.error("%s", error)
         return 2
@@ -155,9 +168,12 @@ def _inspect(config: DatasetConfig, sources: list[str] | None, as_json: bool) ->
     return 0
 
 
-def _verify_loader(config: DatasetConfig, split: str, batch_size: int) -> int:
+def _verify_loader(
+    config: DatasetConfig, split: str, batch_size: int, manifest_path: Path | None = None,
+) -> int:
     try:
-        dataset = AURAVideoDataset(config.processed_dir, split=split, config=config)
+        kwargs = {"manifest_path": manifest_path} if manifest_path is not None else {}
+        dataset = AURAVideoDataset(config.processed_dir, split=split, config=config, **kwargs)
     except DatasetLoadError as error:
         LOGGER.error("Failed to load dataset split %r: %s", split, error)
         return 2
@@ -167,23 +183,23 @@ def _verify_loader(config: DatasetConfig, split: str, batch_size: int) -> int:
     print(f"Class distribution: {dataset.class_counts}")
 
     if len(dataset) == 0:
-        print("Note: Dataset has 0 clips. Run 'python scripts/prepare_dataset.py process' to generate clips.")
-        return 0
-
-    first = dataset[0]
-    shape = getattr(first["pixel_values"], "shape", type(first["pixel_values"]))
-    print(f"Sample 0 clip_id: {first['clip_id']}")
-    print(f"Sample 0 label: {first['label_name']} ({first['label']})")
-    print(f"Sample 0 pixel_values shape: {shape}")
+        LOGGER.error("Dataset has 0 clips. Process the dataset before verifying.")
+        return 2
 
     try:
+        first = dataset[0]
+        shape = getattr(first["pixel_values"], "shape", type(first["pixel_values"]))
+        print(f"Sample 0 clip_id: {first['clip_id']}")
+        print(f"Sample 0 label: {first['label_name']} ({first['label']})")
+        print(f"Sample 0 pixel_values shape: {shape}")
         dataloader = create_dataloader(dataset, batch_size=batch_size, shuffle=False)
         batch = next(iter(dataloader))
         batch_shape = getattr(batch["pixel_values"], "shape", type(batch["pixel_values"]))
         print(f"First DataLoader batch pixel_values shape: {batch_shape}")
         print(f"First DataLoader batch labels: {batch['labels']}")
-    except RuntimeError as error:
-        print(f"DataLoader notice: {error}")
+    except (RuntimeError, ValueError, OSError, StopIteration) as error:
+        LOGGER.error("Failed to verify DataLoader: %s", error)
+        return 2
 
     return 0
 

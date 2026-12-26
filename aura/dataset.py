@@ -75,6 +75,7 @@ class AURAVideoDataset(Dataset):
         transform: Callable[[list[Image.Image]], Any] | None = None,
         image_processor: Any | None = None,
         config: DatasetConfig | None = None,
+        manifest_path: str | Path | None = None,
     ) -> None:
         """Initialize dataset from preprocessed clip storage.
 
@@ -85,16 +86,21 @@ class AURAVideoDataset(Dataset):
             transform: Optional callable taking a list of PIL Images and returning transformed data.
             image_processor: Optional Hugging Face VideoMAEImageProcessor instance.
             config: Optional DatasetConfig for unified label resolution.
+            manifest_path: Optional separate manifest referencing clips under processed_dir.
         """
         super().__init__()
         root = Path(processed_dir).resolve()
         if split is not None and (not split or Path(split).name != split or split in {".", ".."}):
             raise DatasetLoadError(f"Invalid split name: {split!r}")
-        manifest = split is not None and (root / MANIFEST_NAME).is_file()
+        if manifest_path is not None and split is None:
+            raise DatasetLoadError("A manifest requires a named split.")
+        manifest = split is not None and (manifest_path is not None or (root / MANIFEST_NAME).is_file())
         metadata_paths = None
         if manifest:
             try:
-                metadata_paths = read_split(root, split)
+                metadata_paths = read_split(
+                    root, split, Path(manifest_path) if manifest_path is not None else None, config=config
+                )
             except (OSError, ValueError) as error:
                 raise DatasetLoadError(str(error)) from error
         split_dir = root if manifest or split is None or root.name == split else root / split
@@ -115,6 +121,12 @@ class AURAVideoDataset(Dataset):
         else:
             self.label_to_id = self._discover_labels(split_dir, metadata_paths)
 
+        if (any(type(i) is not int for i in self.label_to_id.values())
+                or set(self.label_to_id.values()) != set(range(len(self.label_to_id)))):
+            raise DatasetLoadError("Label IDs must be unique contiguous integers starting at zero.")
+        if config is not None and self.label_to_id != config.labels:
+            raise DatasetLoadError("Explicit labels disagree with the dataset configuration.")
+        self._validate_stored_ids = config is not None
         self.id_to_label = {idx: label for label, idx in self.label_to_id.items()}
 
         # Discover all clip samples
@@ -242,9 +254,13 @@ class AURAVideoDataset(Dataset):
                 label_name = data.get("label")
                 if not label_name or not isinstance(label_name, str):
                     continue
-                label_id = data.get("label_id")
-                if label_id is None or not isinstance(label_id, int):
-                    label_id = self.label_to_id.get(label_name, 0)
+                if label_name not in self.label_to_id:
+                    raise DatasetLoadError(f"Unknown label {label_name!r} in {metadata_file}")
+                label_id = self.label_to_id[label_name]
+                if self._validate_stored_ids and "label_id" in data and (
+                    type(data["label_id"]) is not int or data["label_id"] != label_id
+                ):
+                    raise DatasetLoadError(f"Stored label ID disagrees with config in {metadata_file}")
             except (json.JSONDecodeError, OSError):
                 continue
 

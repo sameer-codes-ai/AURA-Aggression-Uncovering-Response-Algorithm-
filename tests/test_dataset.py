@@ -85,6 +85,24 @@ def test_dataset_discovery_and_indexing(tmp_path: Path) -> None:
     assert shape == (4, 3, 10, 10)
 
 
+def test_label_ids_follow_the_active_mapping(tmp_path: Path) -> None:
+    root = _create_synthetic_processed_dataset(tmp_path)
+    subset = root / "train" / "Violence" / "clip_002"
+    for labels in (None, {"Violence": 0}):
+        dataset = AURAVideoDataset(subset, split=None, labels=labels)
+        assert dataset.num_classes == 1 and dataset[0]["label"] == 0
+    with pytest.raises(DatasetLoadError, match="Unknown label"):
+        AURAVideoDataset(root, labels={"Normal": 0})
+    with pytest.raises(DatasetLoadError, match="contiguous"):
+        AURAVideoDataset(root, labels={"Normal": 0, "Violence": 2})
+
+    yaml = tmp_path / "configs" / "dataset.yaml"
+    yaml.parent.mkdir()
+    yaml.write_text("labels: {Normal: 1, Violence: 0}", encoding="utf-8")
+    with pytest.raises(DatasetLoadError, match="disagrees"):
+        AURAVideoDataset(root, config=DatasetConfig.load(yaml))
+
+
 def test_custom_transform(tmp_path: Path) -> None:
     processed_dir = _create_synthetic_processed_dataset(tmp_path)
 
