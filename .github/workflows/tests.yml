@@ -23,3 +23,4 @@ jobs:
       - run: python scripts/train.py --help
       - run: python scripts/run_dashboard.py --help
       - run: node --check aura/web/static/main.js
+      - run: node --test tests/test_dashboard_status.cjs
