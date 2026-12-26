@@ -332,7 +332,8 @@ class TrainingStateMachine(BaseStateMachine[TrainingState]):
         TrainingState.FAILED: {TrainingState.IDLE},
     }
 
-    def __init__(self, total_epochs: int, unfreeze_epoch: int | None = None) -> None:
+    def __init__(self, total_epochs: int, unfreeze_epoch: int | None = None,
+                 initially_frozen: bool | None = None) -> None:
         super().__init__(
             initial_state=TrainingState.IDLE,
             allowed_transitions=self.ALLOWED_TRANSITIONS,
@@ -340,13 +341,20 @@ class TrainingStateMachine(BaseStateMachine[TrainingState]):
         )
         self.total_epochs = total_epochs
         self.unfreeze_epoch = unfreeze_epoch
+        self.initially_frozen = initially_frozen if initially_frozen is not None else (
+            unfreeze_epoch is not None and unfreeze_epoch > 1
+        )
+        self.is_frozen = self.initially_frozen
         self.current_epoch = 0
         self.best_metric_value: float | None = None
 
-    def begin_epoch(self, epoch: int) -> TrainingState:
+    def begin_epoch(self, epoch: int, *, frozen: bool | None = None) -> TrainingState:
         """Determine whether current epoch is frozen warmup or unfrozen fine-tuning."""
         self.current_epoch = epoch
-        is_frozen = self.unfreeze_epoch is not None and epoch < self.unfreeze_epoch
+        is_frozen = frozen if frozen is not None else (
+            self.initially_frozen and (self.unfreeze_epoch is None or epoch < self.unfreeze_epoch)
+        )
+        self.is_frozen = is_frozen
         target = TrainingState.WARMUP_FROZEN if is_frozen else TrainingState.UNFROZEN_FINE_TUNING
         return self.transition_to(target, epoch=epoch, is_frozen=is_frozen)
 
@@ -379,11 +387,7 @@ class TrainingStateMachine(BaseStateMachine[TrainingState]):
             "total_epochs": self.total_epochs,
             "unfreeze_epoch": self.unfreeze_epoch,
             "best_metric_value": self.best_metric_value,
-            "is_frozen": (
-                self.unfreeze_epoch is not None and self.current_epoch < self.unfreeze_epoch
-                if self.current_epoch > 0
-                else (self.unfreeze_epoch is not None and self.unfreeze_epoch > 1)
-            ),
+            "is_frozen": self.is_frozen,
         })
         return snapshot
 

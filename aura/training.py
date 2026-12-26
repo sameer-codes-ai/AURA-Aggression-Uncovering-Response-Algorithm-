@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 import json
 import logging
+import math
 from pathlib import Path
 import time
 from typing import Any, Callable
@@ -199,6 +200,7 @@ class MetricsTracker:
         self.reset()
 
     def reset(self) -> None:
+        self.num_classes: int | None = None
         self.total_loss = 0.0
         self.correct_predictions = 0
         self.total_samples = 0
@@ -207,6 +209,8 @@ class MetricsTracker:
         self.all_labels: list[int] = []
 
     def update(self, loss: float, logits: Any, labels: Any) -> None:
+        if getattr(logits, "ndim", 0) == 2:
+            self.num_classes = logits.shape[1]
         batch_size = len(labels)
         self.total_loss += loss * batch_size
         self.total_samples += batch_size
@@ -233,11 +237,11 @@ class MetricsTracker:
 
         macro_f1 = 0.0
         if include_f1 and self.all_labels and self.all_preds:
-            try:
-                from sklearn.metrics import f1_score
-                macro_f1 = float(f1_score(self.all_labels, self.all_preds, average="macro", zero_division=0))
-            except Exception:
-                pass
+            from sklearn.metrics import f1_score
+            macro_f1 = float(f1_score(
+                self.all_labels, self.all_preds, average="macro", zero_division=0,
+                labels=list(range(self.num_classes)) if self.num_classes else None,
+            ))
 
         return MetricsSummary(avg_loss, accuracy, self.total_samples, duration, macro_f1)
 
@@ -264,6 +268,8 @@ class Trainer:
         monitor_metric: str = "val_f1",
         dataset_fingerprint: str | None = None,
         early_stopping_enabled: bool = True,
+        gradient_accumulation_steps: int = 1,
+        max_grad_norm: float | None = None,
     ) -> None:
         self.model = model
         self.train_dataloader = train_dataloader
@@ -275,6 +281,12 @@ class Trainer:
         self.weight_decay = weight_decay
         self.monitor_metric = monitor_metric
         self.dataset_fingerprint = dataset_fingerprint
+        if type(gradient_accumulation_steps) is not int or gradient_accumulation_steps < 1:
+            raise ValueError("gradient_accumulation_steps must be a positive integer.")
+        if max_grad_norm is not None and (not math.isfinite(max_grad_norm) or max_grad_norm <= 0):
+            raise ValueError("max_grad_norm must be positive or null.")
+        self.gradient_accumulation_steps = gradient_accumulation_steps
+        self.max_grad_norm = max_grad_norm
 
         self.checkpoint_manager = CheckpointManager(checkpoint_dir)
         stopping_mode = "max" if monitor_metric in {"val_f1", "val_acc"} else "min"
@@ -290,6 +302,7 @@ class Trainer:
         self.state_machine = TrainingStateMachine(
             total_epochs=self.epochs,
             unfreeze_epoch=self.unfreeze_epoch,
+            initially_frozen=getattr(model, "freeze_backbone_flag", None),
         )
 
         if _TORCH_AVAILABLE and hasattr(model, "to"):
@@ -413,6 +426,16 @@ class Trainer:
             if _TORCH_AVAILABLE and self.device.type == "cuda" else None,
         }}
 
+    def _optimizer_step(self, samples: int) -> None:
+        # The final accumulation group may contain fewer, or unevenly sized, batches.
+        params = [p for group in self.optimizer.param_groups for p in group["params"]
+                  if p.grad is not None]
+        for parameter in params:
+            parameter.grad.div_(samples)
+        if self.max_grad_norm is not None:
+            torch.nn.utils.clip_grad_norm_(params, self.max_grad_norm, error_if_nonfinite=True)
+        self.optimizer.step()
+
     def train_epoch(self, epoch: int) -> MetricsSummary:
         """Run one training epoch."""
         tracker = MetricsTracker()
@@ -425,6 +448,7 @@ class Trainer:
             else self.train_dataloader
         )
 
+        accumulated = 0
         for batch_idx, batch in enumerate(dataloader_iter, start=1):
             if not _TORCH_AVAILABLE:
                 continue
@@ -432,7 +456,7 @@ class Trainer:
             pixel_values = batch["pixel_values"].to(self.device)
             labels = batch["labels"].to(self.device)
 
-            if self.optimizer is not None:
+            if self.optimizer is not None and not accumulated:
                 self.optimizer.zero_grad()
 
             outputs = self.model(pixel_values=pixel_values, labels=labels)
@@ -440,8 +464,11 @@ class Trainer:
             logits = outputs["logits"]
 
             if loss is not None and self.optimizer is not None:
-                loss.backward()
-                self.optimizer.step()
+                (loss * len(labels)).backward()
+                accumulated += len(labels)
+                if batch_idx % self.gradient_accumulation_steps == 0:
+                    self._optimizer_step(accumulated)
+                    accumulated = 0
 
             loss_val = loss.item() if loss is not None else 0.0
             tracker.update(loss_val, logits, labels)
@@ -453,6 +480,8 @@ class Trainer:
                     acc=f"{current_summary.accuracy:.4f}",
                 )
 
+        if accumulated:
+            self._optimizer_step(accumulated)
         if self.scheduler is not None:
             self.scheduler.step()
 
@@ -509,14 +538,16 @@ class Trainer:
             if self.unfreeze_epoch is not None and start_epoch > self.unfreeze_epoch:
                 self._unfreeze()
             for epoch in range(start_epoch, self.epochs + 1):
-                self.state_machine.begin_epoch(epoch)
+                if self.pending_validation is None and epoch == self.unfreeze_epoch:
+                    LOGGER.info("Epoch %d: Unfreezing VideoMAE backbone for fine-tuning.", epoch)
+                    self._unfreeze()
+                self.state_machine.begin_epoch(
+                    epoch, frozen=getattr(self.model, "freeze_backbone_flag", None)
+                )
                 if self.pending_validation is not None:
                     _, train_summary = self.pending_validation
                     LOGGER.info("Resuming validation for epoch %d from the saved training pass.", epoch)
                 else:
-                    if self.unfreeze_epoch is not None and epoch == self.unfreeze_epoch:
-                        LOGGER.info("Epoch %d: Unfreezing VideoMAE backbone for fine-tuning.", epoch)
-                        self._unfreeze()
                     train_summary = self.train_epoch(epoch)
                     if self.val_dataloader is not None:
                         self.checkpoint_manager.save_checkpoint(

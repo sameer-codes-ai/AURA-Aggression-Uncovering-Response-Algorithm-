@@ -6,6 +6,7 @@ import argparse
 import json
 import logging
 from pathlib import Path
+from typing import Any
 import sys
 
 try:
@@ -268,6 +269,7 @@ def main(argv: list[str] | None = None) -> int:
             label2id=train_dataset.label_to_id,
             pretrained_model_name_or_path=model_name,
             freeze_backbone=freeze_backbone,
+            dropout_rate=float(train_defaults.get("dropout_rate", 0.1)),
             class_weights=class_weights,
             loss_type=loss_type,
             label_smoothing=label_smoothing,
@@ -281,6 +283,8 @@ def main(argv: list[str] | None = None) -> int:
             epochs=epochs,
             learning_rate=learning_rate,
             weight_decay=train_defaults.get("weight_decay", 0.01),
+            gradient_accumulation_steps=train_defaults.get("gradient_accumulation_steps", 1),
+            max_grad_norm=train_defaults.get("max_grad_norm"),
             device=device_str,
             checkpoint_dir=checkpoint_dir,
             log_dir=log_dir,
