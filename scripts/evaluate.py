@@ -16,7 +16,8 @@ from aura.config import ConfigurationError, DatasetConfig
 from aura.dataset import AURAVideoDataset, DatasetLoadError, create_dataloader
 from aura.evaluation import Evaluator, save_evaluation_report
 from aura.model import AURAVideoMAEClassifier, ModelError
-from aura.splits import split_fingerprint
+from aura.provenance import validate_input
+from aura.splits import MANIFEST_NAME, split_fingerprint, split_fingerprint_matches
 from aura.training import CheckpointManager
 
 LOGGER = logging.getLogger(__name__)
@@ -51,6 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Directory to save evaluation reports and plots.",
     )
     parser.add_argument("--batch-size", type=int, default=4, help="DataLoader batch size.")
+    parser.add_argument("--manifest", type=Path, help="Same split manifest used for training.")
     parser.add_argument(
         "--device",
         type=str,
@@ -85,7 +87,8 @@ def main(argv: list[str] | None = None) -> int:
         LOGGER.info("Loading preprocessed '%s' dataset split...", args.split)
         try:
             dataset = AURAVideoDataset(
-                dataset_config.processed_dir, split=args.split, config=dataset_config
+                dataset_config.processed_dir, split=args.split, config=dataset_config,
+                manifest_path=args.manifest,
             )
         except DatasetLoadError as error:
             LOGGER.error("Cannot load dataset split '%s': %s", args.split, error)
@@ -107,11 +110,17 @@ def main(argv: list[str] | None = None) -> int:
         LOGGER.info("Loading checkpoint: %s", args.checkpoint)
         checkpoint_manager = CheckpointManager(args.checkpoint.parent)
         checkpoint = checkpoint_manager.load_checkpoint(args.checkpoint, model, device="cpu")
-        fingerprint = split_fingerprint(dataset_config.processed_dir)
+        validate_input(model, dataset_config)
+        root = dataset_config.processed_dir
+        fingerprint = split_fingerprint(root, args.manifest)
+        manifest = args.manifest or root / MANIFEST_NAME
         training_data = (checkpoint.get("config") or {}).get("trainer") or {}
-        matched_split = fingerprint is not None and fingerprint == training_data.get("dataset_fingerprint")
+        matched_split = (
+            split_fingerprint_matches(root, training_data.get("dataset_fingerprint"), args.manifest)
+            and json.loads(manifest.read_text(encoding="utf-8"))["version"] == 2
+        )
         if args.split != "train" and not matched_split:
-            LOGGER.warning("Checkpoint split provenance is missing or differs. Treat metrics as exploratory.")
+            LOGGER.warning("Unverified, legacy or different split. Treat metrics as exploratory.")
 
         LOGGER.info("Evaluating model performance on %d samples...", len(dataset))
         target_names = [dataset.id_to_label[i] for i in sorted(dataset.id_to_label.keys())]
@@ -126,11 +135,18 @@ def main(argv: list[str] | None = None) -> int:
         metrics.split = args.split
         metrics.checkpoint = str(args.checkpoint)
         metrics.checkpoint_split_match = matched_split
+        metrics.checkpoint_sha256 = checkpoint["checkpoint_sha256"]
+        metrics.checkpoint_epoch = checkpoint["epoch"]
+        metrics.dataset_fingerprint = fingerprint
 
         saved_files = save_evaluation_report(metrics, args.output_dir, target_names=target_names)
         (args.output_dir / "predictions.json").write_text(
             json.dumps({"split": args.split, "checkpoint": str(args.checkpoint),
                         "checkpoint_split_match": matched_split,
+                        "checkpoint_sha256": metrics.checkpoint_sha256,
+                        "checkpoint_epoch": metrics.checkpoint_epoch,
+                        "dataset_fingerprint": fingerprint,
+                        "clip_ids": [sample.clip_id for sample in dataset.samples],
                         "target_names": target_names, "y_true": evaluator.targets,
                         "y_probs": evaluator.probabilities}) + "\n",
             encoding="utf-8",

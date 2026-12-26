@@ -54,6 +54,8 @@ class AURADashboardHandler(SimpleHTTPRequestHandler):
     checkpoint_path: Path | None = None
     checkpoint_epoch: int | None = None
     checkpoint_mtime_ns: int | None = None
+    checkpoint_sha256: str | None = None
+    dataset_fingerprint: str | None = None
     metrics_path: Path | None = None
     dataset_config: DatasetConfig | None = None
     inference_engine: InferenceEngine | None = None
@@ -111,6 +113,7 @@ class AURADashboardHandler(SimpleHTTPRequestHandler):
             self._send_json({
                 "status": "online",
                 "epoch": self.checkpoint_epoch,
+                "checkpoint_sha256": self.checkpoint_sha256,
                 "server_state": self.server_state_machine.current_state.value,
                 "model_loaded": self.inference_engine is not None,
                 "clip_length": self.inference_engine.clip_length if self.inference_engine else None,
@@ -155,7 +158,8 @@ class AURADashboardHandler(SimpleHTTPRequestHandler):
     def _evaluation_report(self) -> dict[str, Any]:
         """Show only a held-out report for the checkpoint loaded by this server."""
         message = {"message": "No matching held-out test report is available for the loaded checkpoint."}
-        if self.inference_engine is None or self.checkpoint_path is None:
+        if (self.inference_engine is None or self.checkpoint_path is None
+                or not self.checkpoint_sha256 or not self.dataset_fingerprint):
             return message
         checkpoint = self.checkpoint_path.resolve()
         candidate = self.metrics_path or Path("outputs") / checkpoint.parent.name / "metrics.json"
@@ -163,8 +167,11 @@ class AURADashboardHandler(SimpleHTTPRequestHandler):
             data = json.loads(candidate.read_text(encoding="utf-8"))
             checkpoint_stat = checkpoint.stat()
             if (data.get("split") != "test" or data.get("checkpoint_split_match") is not True
-                    or Path(data.get("checkpoint") or "").resolve() != checkpoint
-                    or candidate.stat().st_mtime_ns < checkpoint_stat.st_mtime_ns
+                    or data.get("checkpoint_sha256") != self.checkpoint_sha256
+                    or data.get("checkpoint_epoch") != self.checkpoint_epoch
+                    or data.get("dataset_fingerprint") != self.dataset_fingerprint
+                    or (self.dataset_config is not None and data.get("confusion_labels") !=
+                        sorted(self.dataset_config.labels, key=self.dataset_config.labels.get))
                     or (self.checkpoint_mtime_ns is not None
                         and checkpoint_stat.st_mtime_ns != self.checkpoint_mtime_ns)):
                 return message
@@ -344,6 +351,7 @@ def run_dashboard_server(
 
     engine = None
     epoch = None
+    digest = fingerprint = None
     if checkpoint_path and Path(checkpoint_path).is_file() and dataset_config:
         try:
             LOGGER.info("Loading model for Web Dashboard from: %s", checkpoint_path)
@@ -354,7 +362,11 @@ def run_dashboard_server(
                 label2id=dataset_config.labels,
             )
             manager = CheckpointManager(ckpt_path.parent)
-            epoch = manager.load_checkpoint(ckpt_path, model, device=device).get("epoch")
+            checkpoint = manager.load_checkpoint(ckpt_path, model, device=device)
+            epoch = checkpoint.get("epoch")
+            digest = checkpoint["checkpoint_sha256"]
+            fingerprint = ((checkpoint.get("config") or {}).get("trainer") or {}).get("dataset_fingerprint")
+            del checkpoint
             engine = InferenceEngine(model=model, config=dataset_config, device=device)
         except Exception as error:
             LOGGER.warning("Could not load model checkpoint: %s", error)
@@ -367,6 +379,8 @@ def run_dashboard_server(
 
     Handler.checkpoint_path = Path(checkpoint_path) if checkpoint_path else None
     Handler.checkpoint_epoch = epoch if engine else None
+    Handler.checkpoint_sha256 = digest if engine else None
+    Handler.dataset_fingerprint = fingerprint if engine else None
     Handler.checkpoint_mtime_ns = (
         Path(checkpoint_path).stat().st_mtime_ns if engine is not None else None
     )

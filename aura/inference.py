@@ -16,6 +16,7 @@ from aura.config import DatasetConfig
 from aura.dataset import IMAGENET_MEAN, IMAGENET_STD
 from aura.dataset_sources import IMAGE_EXTENSIONS, _path_key
 from aura.preprocessing import uniform_indices
+from aura.provenance import validate_input
 from aura.state import InferenceState, InferenceStateMachine
 
 LOGGER = logging.getLogger(__name__)
@@ -84,6 +85,8 @@ class InferenceEngine:
     ) -> None:
         self.model = model
         self.config = config
+        if config is not None:
+            validate_input(model, config)
         self.device = torch.device(device) if _TORCH_AVAILABLE else "cpu"
         self.clip_length = clip_length if clip_length is not None else (config.clip_length if config else 16)
         self.image_size = image_size if image_size is not None else (config.image_size if config else 224)

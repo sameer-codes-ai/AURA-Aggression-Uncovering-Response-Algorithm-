@@ -98,6 +98,7 @@ async function connect() {
     if (data.status !== "online") throw new Error("Offline");
     // A successful heartbeat must not reset live scores or restart capture.
     if (model && data.model_loaded && model.checkpoint === data.checkpoint &&
+        model.checkpoint_sha256 === data.checkpoint_sha256 &&
         model.epoch === data.epoch && model.image_size === data.image_size &&
         model.clip_length === data.clip_length && model.device === data.device &&
         JSON.stringify(model.labels) === JSON.stringify(data.labels)) return;

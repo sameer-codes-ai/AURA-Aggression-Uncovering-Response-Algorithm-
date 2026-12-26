@@ -67,6 +67,9 @@ class EvaluationMetrics:
     split: str | None = None
     checkpoint: str | None = None
     checkpoint_split_match: bool | None = None
+    checkpoint_sha256: str | None = None
+    checkpoint_epoch: int | None = None
+    dataset_fingerprint: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert metrics to a JSON-serializable dictionary."""
@@ -88,6 +91,9 @@ class EvaluationMetrics:
             "split": self.split,
             "checkpoint": self.checkpoint,
             "checkpoint_split_match": self.checkpoint_split_match,
+            "checkpoint_sha256": self.checkpoint_sha256,
+            "checkpoint_epoch": self.checkpoint_epoch,
+            "dataset_fingerprint": self.dataset_fingerprint,
         }
 
 

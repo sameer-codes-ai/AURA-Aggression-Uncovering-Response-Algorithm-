@@ -23,6 +23,7 @@ from aura.optimization import (
     ONNXInferenceSession, OptimizationError, export_to_onnx, quantize_onnx_model, verify_logits,
 )
 from aura.training import CheckpointManager
+from aura.provenance import validate_input
 
 LOGGER = logging.getLogger(__name__)
 
@@ -65,7 +66,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Verify ONNX model inference output against PyTorch model.",
     )
     parser.add_argument("--verbose", action="store_true", help="Enable verbose debug logging.")
-    parser.add_argument("--verify-split", choices=["train", "val", "test"], default="test")
+    parser.add_argument("--verify-split", choices=["train", "val", "test"], default="val")
+    parser.add_argument("--manifest", type=Path, help="Path to the verification split manifest.")
     parser.add_argument("--verify-samples", type=int, default=12)
     parser.add_argument("--threads", type=int, default=2, help="CPU threads for both runtimes.")
     return parser
@@ -87,7 +89,8 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("Thread and verification sample counts must be positive.")
         dataset = None
         if args.verify:
-            dataset = AURAVideoDataset(dataset_config.processed_dir, split=args.verify_split, config=dataset_config)
+            dataset = AURAVideoDataset(dataset_config.processed_dir, split=args.verify_split,
+                                       config=dataset_config, manifest_path=args.manifest)
             if not len(dataset):
                 raise ValueError("The verification split has no processed clips.")
         if not args.checkpoint.is_file():
@@ -101,6 +104,7 @@ def main(argv: list[str] | None = None) -> int:
             label2id=dataset_config.labels,
         )
         manager = CheckpointManager(args.checkpoint.parent)
+        validate_input(model, dataset_config)
         manager.load_checkpoint(args.checkpoint, model, device="cpu")
         import torch
 

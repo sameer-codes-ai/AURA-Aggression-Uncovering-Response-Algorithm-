@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from hashlib import sha256
+import json
+
 import pytest
 
 from aura.model import AURAVideoMAEClassifier, ModelError
@@ -54,6 +57,55 @@ def test_model_initialization_without_crash() -> None:
         model = AURAVideoMAEClassifier(num_classes=5, freeze_backbone=True)
         assert model.num_classes == 5
         assert model.freeze_backbone_flag is True
+
+
+def test_clean_cli_training_resume_and_dashboard_report(tmp_path):
+    """Run the real CLIs end-to-end with local, miniature VideoMAE weights."""
+    from PIL import Image
+    from aura.config import DatasetConfig
+    from aura.web.app import AURADashboardHandler
+    from scripts import evaluate, prepare_dataset, train
+
+    config = tmp_path / "configs" / "dataset.yaml"
+    config.parent.mkdir()
+    config.write_text("labels: {Normal: 0, Abuse: 1}\nimage_size: 16\nclip_length: 4\n",
+                      encoding="utf-8")
+    for label_id, label in enumerate(("Normal", "Abuse")):
+        for i in range(4):
+            clip = tmp_path / "processed" / "train" / label / f"video_{label_id}_{i}"
+            clip.mkdir(parents=True)
+            for frame in range(4):
+                Image.new("RGB", (16, 16), (120 * label_id, i, frame)).save(clip / f"{frame}.png")
+            (clip / "metadata.json").write_text(json.dumps({
+                "source": "fixture", "source_video_id": clip.name, "label": label,
+                "label_id": label_id, "clip_length": 4, "image_size": 16,
+            }), encoding="utf-8")
+
+    manifest = tmp_path / "clean.json"
+    assert prepare_dataset.main(["--config", str(config), "split", "--clean",
+                                 "--manifest", str(manifest)]) == 0
+    checkpoints = tmp_path / "checkpoints"
+    common = ["--config", str(config), "--manifest", str(manifest), "--device", "cpu"]
+    options = common + ["--checkpoint-dir", str(checkpoints), "--log-dir", str(tmp_path / "log"),
+                        "--loss-type", "ce", "--class-weights", "none", "--batch-size", "1"]
+    assert train.main(options + ["--epochs", "1"]) == 0
+    assert train.main(options + ["--epochs", "2", "--resume", str(checkpoints / "latest.pt")]) == 0
+    best = checkpoints / "best.pt"
+    assert evaluate.main(common + ["--checkpoint", str(best), "--split", "test",
+                                   "--output-dir", str(tmp_path)]) == 0
+
+    handler = AURADashboardHandler.__new__(AURADashboardHandler)
+    handler.dataset_config = DatasetConfig.load(config)
+    handler.checkpoint_path = best
+    handler.metrics_path = tmp_path / "metrics.json"
+    handler.inference_engine = object()
+    record = torch.load(best, weights_only=True)
+    handler.checkpoint_epoch = record["epoch"]
+    handler.checkpoint_sha256 = sha256(best.read_bytes()).hexdigest()
+    handler.dataset_fingerprint = record["config"]["trainer"]["dataset_fingerprint"]
+    assert handler._evaluation_report()["total_samples"] == 2
+    handler.checkpoint_sha256 = "0" * 64
+    assert "message" in handler._evaluation_report()
 
 
 def test_model_freezing_and_unfreezing_logic() -> None:

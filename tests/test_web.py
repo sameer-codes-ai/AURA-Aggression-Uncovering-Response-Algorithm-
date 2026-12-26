@@ -121,14 +121,20 @@ def test_dashboard_metrics_require_matching_test_report(tmp_path) -> None:
     handler.inference_engine = object()
     handler.checkpoint_path = checkpoint
     handler.checkpoint_mtime_ns = checkpoint.stat().st_mtime_ns
+    handler.checkpoint_sha256 = "a" * 64
+    handler.dataset_fingerprint = "b" * 64
+    handler.checkpoint_epoch = 19
     handler.metrics_path = metrics
 
     report = {"split": "test", "checkpoint": str(checkpoint),
+              "checkpoint_sha256": "a" * 64, "dataset_fingerprint": "b" * 64,
+              "checkpoint_epoch": 19,
               "checkpoint_split_match": True, "accuracy": 0.5}
     metrics.write_text(json.dumps(report), encoding="utf-8")
     assert handler._evaluation_report() == report
     for changes in ({"checkpoint_split_match": False}, {"split": "train"},
-                    {"checkpoint": str(tmp_path / "old.pt")}):
+                    {"checkpoint_sha256": None}, {"checkpoint_sha256": "c" * 64},
+                    {"dataset_fingerprint": "c" * 64}, {"checkpoint_epoch": 999}):
         metrics.write_text(json.dumps({**report, **changes}), encoding="utf-8")
         assert "message" in handler._evaluation_report()
     handler.checkpoint_mtime_ns -= 1

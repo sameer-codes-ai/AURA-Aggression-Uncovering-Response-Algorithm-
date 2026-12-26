@@ -18,7 +18,7 @@ LOGGER = logging.getLogger(__name__)
 
 def default_checkpoint(root: Path) -> Path | None:
     """Prefer the documented run, then the evaluated research checkpoint."""
-    for run in ("holdout", "holdout-seed42-retry"):
+    for run in ("clean-seed42", "holdout", "holdout-seed42-retry"):
         candidate = root / "checkpoints" / run / "best.pt"
         if candidate.is_file():
             return candidate
@@ -31,7 +31,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--checkpoint",
         type=Path,
-        help="Validation-selected checkpoint. Defaults to best.pt in holdout or holdout-seed42-retry.",
+        help="Validation-selected checkpoint. Prefers clean-seed42/best.pt over legacy runs.",
     )
     parser.add_argument(
         "--config",
