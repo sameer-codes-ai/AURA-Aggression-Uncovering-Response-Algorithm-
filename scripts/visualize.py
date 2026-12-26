@@ -13,10 +13,9 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from aura.config import ConfigurationError, DatasetConfig
-from aura.dataset_sources import IMAGE_EXTENSIONS
-from aura.inference import InferenceEngine
+from aura.inference import InferenceEngine, read_frame_folder
 from aura.model import AURAVideoMAEClassifier, ModelError
-from aura.preprocessing import read_video_frames, uniform_indices
+from aura.preprocessing import read_video_frames
 from aura.training import CheckpointManager
 from aura.visualization import AttentionVisualizer, plot_roc_pr_curves, plot_training_history
 
@@ -102,16 +101,7 @@ def main(argv: list[str] | None = None) -> int:
             if not args.checkpoint.is_file():
                 raise FileNotFoundError(f"Checkpoint not found: {args.checkpoint}")
             if args.source.is_dir():
-                from PIL import Image
-
-                paths = sorted(p for p in args.source.iterdir()
-                               if p.is_file() and p.suffix.casefold() in IMAGE_EXTENSIONS)
-                if not paths:
-                    raise ValueError(f"Frame directory is empty: {args.source}")
-                images = []
-                for index in uniform_indices(len(paths), dataset_config.clip_length):
-                    with Image.open(paths[index]) as image:
-                        images.append(image.convert("RGB"))
+                images = read_frame_folder(args.source, dataset_config.clip_length)
             elif args.source.is_file():
                 images = read_video_frames(args.source, dataset_config.clip_length)
             else:

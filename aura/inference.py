@@ -8,11 +8,13 @@ import logging
 from pathlib import Path
 import time
 from typing import Any, Sequence
+from uuid import uuid4
 
 from PIL import Image
 
 from aura.config import DatasetConfig
 from aura.dataset import IMAGENET_MEAN, IMAGENET_STD
+from aura.dataset_sources import IMAGE_EXTENSIONS, _path_key
 from aura.preprocessing import uniform_indices
 from aura.state import InferenceState, InferenceStateMachine
 
@@ -42,6 +44,21 @@ try:
     _TQDM_AVAILABLE = True
 except ImportError:  # pragma: no cover
     _TQDM_AVAILABLE = False
+
+
+def read_frame_folder(directory: Path, clip_length: int) -> list[Image.Image]:
+    """Read frames in the same numeric filename order as dataset preparation."""
+    paths = sorted(
+        (p for p in directory.iterdir() if p.is_file() and p.suffix.casefold() in IMAGE_EXTENSIONS),
+        key=_path_key,
+    )
+    if not paths:
+        raise ValueError(f"Frame directory is empty: {directory}")
+    frames = []
+    for index in uniform_indices(len(paths), clip_length):
+        with Image.open(paths[index]) as image:
+            frames.append(image.convert("RGB"))
+    return frames
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,13 +206,17 @@ class InferenceEngine:
         fps_video = cap.get(cv2.CAP_PROP_FPS) or 30.0
 
         writer = None
+        partial = None
         try:
             if max_pixels is not None and not 0 < width * height <= max_pixels:
                 raise ValueError("Use a video with a resolution of up to 1920 × 1080 pixels.")
             if out_file is not None:
-                writer = _open_video_writer(out_file, fps_video, (width, height))
+                partial = out_file.with_name(f".{out_file.stem}.{uuid4().hex}{out_file.suffix}")
+                writer = _open_video_writer(partial, fps_video, (width, height))
         except Exception:
             cap.release()
+            if partial is not None:
+                partial.unlink(missing_ok=True)
             raise
 
         buffer: deque[np.ndarray] = deque(maxlen=self.clip_length)
@@ -203,7 +224,17 @@ class InferenceEngine:
         current_pred = PredictionResult(0, f"Buffering (0/{self.clip_length})", 0.0, {})
 
         t_start = time.perf_counter()
-        processed_count = 0
+        pending = 0
+
+        def score_window() -> PredictionResult:
+            # Only publish new frames. For a short clip or a partial final stride,
+            # hold them until EOF so the annotation agrees with last_prediction.
+            prediction = self.predict_clip(list(buffer))
+            if writer is not None:
+                fps = frame_idx / max(1e-5, time.perf_counter() - t_start)
+                for raw in list(buffer)[-pending:]:
+                    writer.write(self._draw_annotation(raw, prediction, fps))
+            return prediction
 
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
         pbar = (
@@ -225,24 +256,23 @@ class InferenceEngine:
                 if max_pixels is not None and frame.shape[:2] != (height, width):
                     raise ValueError("Video dimensions must remain constant.")
 
+                # For a stride longer than the window, frames between windows
+                # retain the previous prediction without growing the buffer.
+                if pending == self.clip_length:
+                    if writer is not None:
+                        fps = frame_idx / max(1e-5, time.perf_counter() - t_start)
+                        writer.write(self._draw_annotation(buffer[0], current_pred, fps))
+                    pending -= 1
                 buffer.append(frame.copy())
+                pending += 1
                 frame_idx += 1
                 self.state_machine.update_buffer_count(len(buffer))
 
-                if len(buffer) == self.clip_length and (frame_idx % stride == 0 or frame_idx == self.clip_length):
-                    current_pred = self.predict_clip(list(buffer))
-                else:
-                    if len(buffer) < self.clip_length:
-                        current_pred = PredictionResult(0, f"Buffering ({len(buffer)}/{self.clip_length})", 0.0, {})
-                fps_calc = (processed_count + 1) / max(1e-5, time.perf_counter() - t_start)
-                annotated = self._draw_annotation(frame, current_pred, fps_calc)
-                processed_count += 1
-
-                if writer is not None and len(buffer) == self.clip_length:
-                    if frame_idx == self.clip_length:
-                        for pending in list(buffer)[:-1]:
-                            writer.write(self._draw_annotation(pending, current_pred, fps_calc))
-                    writer.write(annotated)
+                if len(buffer) == self.clip_length and (frame_idx - self.clip_length) % stride == 0:
+                    current_pred = score_window()
+                    pending = 0
+                elif len(buffer) < self.clip_length:
+                    current_pred = PredictionResult(0, f"Buffering ({len(buffer)}/{self.clip_length})", 0.0, {})
 
                 if pbar is not None:
                     pbar.update(1)
@@ -252,22 +282,34 @@ class InferenceEngine:
                 if max_frames is not None:
                     raise ValueError("Video has no readable frames.")
                 raise RuntimeError(f"Video has no readable frames: {vpath}")
-            if len(buffer) < self.clip_length:
-                current_pred = self.predict_clip(list(buffer))
-                if writer is not None:
-                    fps_calc = processed_count / max(1e-5, time.perf_counter() - t_start)
-                    for pending in buffer:
-                        writer.write(self._draw_annotation(pending, current_pred, fps_calc))
+            if frame_idx < total_frames:
+                raise ValueError(
+                    f"Incomplete video: decoded {frame_idx} of {total_frames} reported frames. "
+                    "Check the source or re-encode the video."
+                )
+            if pending:
+                current_pred = score_window()
+            if writer is not None and partial is not None and out_file is not None:
+                writer.release()
+                writer = None
+                partial.replace(out_file)
+        except Exception as error:
+            self.last_prediction = None
+            self.state_machine.fail(str(error))
+            raise
         finally:
             if pbar is not None:
                 pbar.close()
             cap.release()
             if writer is not None:
                 writer.release()
-            self.state_machine.stop()
+            if partial is not None:
+                partial.unlink(missing_ok=True)
+            if self.state != InferenceState.ERROR:
+                self.state_machine.stop()
 
         self.last_prediction = current_pred
-        LOGGER.info("Processed %d frames from video: %s", processed_count, vpath)
+        LOGGER.info("Processed %d frames from video: %s", frame_idx, vpath)
         return out_file
 
     def process_webcam(
@@ -314,7 +356,7 @@ class InferenceEngine:
                 frame_idx += 1
                 self.state_machine.update_buffer_count(len(buffer))
 
-                if len(buffer) == self.clip_length and (frame_idx == self.clip_length or frame_idx % stride == 0):
+                if len(buffer) == self.clip_length and (frame_idx - self.clip_length) % stride == 0:
                     current_pred = self.predict_clip(list(buffer))
                 elif len(buffer) < self.clip_length:
                     current_pred = PredictionResult(0, f"Buffering ({len(buffer)}/{self.clip_length})", 0.0, {})

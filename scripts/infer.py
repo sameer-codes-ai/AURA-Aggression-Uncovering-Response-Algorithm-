@@ -12,7 +12,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from aura.config import ConfigurationError, DatasetConfig
-from aura.inference import InferenceEngine
+from aura.inference import InferenceEngine, read_frame_folder
 from aura.model import AURAVideoMAEClassifier, ModelError
 from aura.training import CheckpointManager
 
@@ -119,22 +119,7 @@ def main(argv: list[str] | None = None) -> int:
         # Case 3: Folder of frame images
         if source_path.is_dir():
             LOGGER.info("Processing image frames folder: %s", source_path)
-            image_extensions = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
-            frame_files = sorted([p for p in source_path.iterdir() if p.suffix.casefold() in image_extensions])
-            if not frame_files:
-                LOGGER.error("No image files found in folder: %s", source_path)
-                return 2
-
-            from PIL import Image
-            import numpy as np
-
-            if len(frame_files) > engine.clip_length:
-                indices = np.linspace(0, len(frame_files) - 1, num=engine.clip_length, dtype=np.int64)
-                selected_files = [frame_files[idx] for idx in indices]
-            else:
-                selected_files = frame_files
-
-            images = [Image.open(p).convert("RGB") for p in selected_files]
+            images = read_frame_folder(source_path, engine.clip_length)
             pred = engine.predict_clip(images)
 
             print("\n--- Folder Prediction Summary ---")
@@ -149,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
         LOGGER.error("Invalid source specified: %s", args.source)
         return 2
 
-    except (ConfigurationError, ModelError, FileNotFoundError, RuntimeError, ValueError) as error:
+    except (ConfigurationError, ModelError, OSError, RuntimeError, ValueError) as error:
         LOGGER.error("%s", error)
         return 2
 

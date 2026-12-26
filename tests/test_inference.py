@@ -3,7 +3,7 @@ from __future__ import annotations
 from PIL import Image
 import pytest
 
-from aura.inference import InferenceEngine, PredictionResult
+from aura.inference import InferenceEngine, PredictionResult, read_frame_folder
 
 
 def test_prediction_result_dataclass() -> None:
@@ -78,3 +78,88 @@ def test_video_webm_annotation_and_upload_frame_limit(tmp_path) -> None:
         engine.process_video(source, max_frames=3)
     with pytest.raises(ValueError, match="resolution"):
         engine.process_video(source, max_pixels=63 * 64)
+
+
+def test_frame_folder_uses_numeric_order(tmp_path) -> None:
+    for n in (10, 2, 1):
+        Image.new("RGB", (8, 8), (n, 0, 0)).save(tmp_path / f"frame{n}.PNG")
+    (tmp_path / "frame3.png").mkdir()
+    images = read_frame_folder(tmp_path, 3)
+    assert [frame.getpixel((0, 0))[0] for frame in images] == [1, 2, 10]
+
+
+def fake_capture(monkeypatch, count, reported):
+    import cv2
+    import numpy as np
+
+    class Capture:
+        index = 0
+
+        def isOpened(self):
+            return True
+
+        def get(self, prop):
+            return {cv2.CAP_PROP_FRAME_COUNT: reported, cv2.CAP_PROP_FPS: 16}.get(prop, 64)
+
+        def read(self):
+            self.index += 1
+            if self.index > count:
+                return False, None
+            return True, np.full((64, 64, 3), self.index, dtype=np.uint8)
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(cv2, "VideoCapture", lambda _: Capture())
+
+
+@pytest.mark.parametrize(("count", "stride", "ends"), [
+    (3, 4, [3]), (16, 4, [16]), (19, 4, [16, 19]),
+    (34, 10, [16, 26, 34]), (36, 10, [16, 26, 36]), (43, 21, [16, 37, 43]),
+])
+def test_video_scores_last_frame_even_when_length_unknown(tmp_path, monkeypatch, count, stride, ends):
+    fake_capture(monkeypatch, count, reported=0)
+    source = tmp_path / "source.mp4"
+    source.touch()
+    engine = InferenceEngine(None)
+    windows, annotations = [], []
+
+    def score(frames):
+        indices = [int(frame[0, 0, 0]) for frame in frames]
+        windows.append(indices)
+        return PredictionResult(indices[-1], "test", 1.0, {})
+
+    def draw(frame, prediction, fps):
+        annotations.append((int(frame[0, 0, 0]), prediction.class_id))
+        return frame
+
+    monkeypatch.setattr(engine, "predict_clip", score)
+    monkeypatch.setattr(engine, "_draw_annotation", draw)
+    out = tmp_path / "annotated.mp4"
+    engine.process_video(source, out, stride=stride)
+    assert windows == [list(range(max(1, end - 15), end + 1)) for end in ends]
+    assert [idx for idx, _ in annotations] == list(range(1, count + 1))
+    assert engine.last_prediction.class_id == annotations[-1][1] == count
+    assert out.stat().st_size > 0
+
+
+def test_truncated_video_clears_prediction_and_preserves_output(tmp_path, monkeypatch):
+    from aura.state import InferenceState
+
+    fake_capture(monkeypatch, 17, reported=35)
+    engine = InferenceEngine(None)
+    source, output = tmp_path / "source.mp4", tmp_path / "annotation.mp4"
+    source.touch()
+    output.write_bytes(b"previous annotation")
+
+    def score(frames):
+        engine.last_prediction = PredictionResult(0, "test", 1.0, {})
+        return engine.last_prediction
+
+    monkeypatch.setattr(engine, "predict_clip", score)
+    with pytest.raises(ValueError, match="decoded 17 of 35"):
+        engine.process_video(source, output)
+    assert engine.last_prediction is None
+    assert engine.state == InferenceState.ERROR
+    assert output.read_bytes() == b"previous annotation"
+    assert set(tmp_path.iterdir()) == {source, output}
