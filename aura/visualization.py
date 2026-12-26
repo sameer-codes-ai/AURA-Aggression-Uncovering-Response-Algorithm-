@@ -177,24 +177,29 @@ def plot_training_history(history: list[dict[str, Any]], output_dir: str | Path)
 
     epochs = [item.get("epoch", idx + 1) for idx, item in enumerate(history)]
     train_loss = [item.get("train_loss", 0.0) for item in history]
-    val_loss = [item.get("val_loss", 0.0) for item in history]
+    val_loss = [item.get("val_loss") for item in history]
     train_acc = [item.get("train_acc", 0.0) for item in history]
-    val_acc = [item.get("val_acc", 0.0) for item in history]
+    val_acc = [item.get("val_acc") for item in history]
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5), dpi=300)
 
     # Plot Loss
     ax1.plot(epochs, train_loss, 'o-', color='#38bdf8', label='Train Loss', linewidth=2)
-    ax1.plot(epochs, val_loss, 's--', color='#ef4444', label='Val Loss', linewidth=2)
-    ax1.set_title('VideoMAE Training & Validation Loss', fontsize=14, fontweight='bold', pad=12)
+    loss_title = "VideoMAE Training Loss"
+    if any(value is not None for value in val_loss):
+        ax1.plot(epochs, val_loss, 's--', color='#ef4444', label='Val Loss', linewidth=2)
+        loss_title = "VideoMAE Training & Validation Loss"
+    ax1.set_title(loss_title, fontsize=14, fontweight='bold', pad=12)
     ax1.set_xlabel('Epoch', fontsize=11)
-    ax1.set_ylabel('Cross-Entropy Loss', fontsize=11)
+    ax1.set_ylabel('Loss', fontsize=11)
     ax1.grid(True, linestyle='--', alpha=0.5)
     ax1.legend(frameon=True)
 
     # Plot Accuracy
     ax2.plot(epochs, [a * 100 for a in train_acc], 'o-', color='#22c55e', label='Train Accuracy', linewidth=2)
-    ax2.plot(epochs, [a * 100 for a in val_acc], 's--', color='#f59e0b', label='Val Accuracy', linewidth=2)
+    if any(value is not None for value in val_acc):
+        percentages = [None if value is None else value * 100 for value in val_acc]
+        ax2.plot(epochs, percentages, 's--', color='#f59e0b', label='Val Accuracy', linewidth=2)
     ax2.set_title('VideoMAE Classification Accuracy (%)', fontsize=14, fontweight='bold', pad=12)
     ax2.set_xlabel('Epoch', fontsize=11)
     ax2.set_ylabel('Accuracy (%)', fontsize=11)

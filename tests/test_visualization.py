@@ -35,3 +35,22 @@ def test_plot_roc_pr_curves(tmp_path: Path) -> None:
     if out_files:
         assert "roc_curves_png" in out_files
         assert out_files["roc_curves_png"].is_file()
+
+
+def test_history_without_validation_omits_missing_series(tmp_path: Path, monkeypatch) -> None:
+    from matplotlib import pyplot as plt
+
+    history = [
+        {"epoch": 1, "train_loss": 0.8, "train_acc": 0.7, "val_loss": None, "val_acc": None},
+        {"epoch": 2, "train_loss": 0.5, "train_acc": 0.9},
+    ]
+    plotted = {}
+
+    def inspect_plot(*args, **kwargs):
+        for axis in plt.gcf().axes:
+            for line in axis.lines:
+                plotted[line.get_label()] = list(line.get_ydata())
+
+    monkeypatch.setattr(plt, "savefig", inspect_plot)
+    plot_training_history(history, tmp_path)
+    assert plotted == {"Train Loss": [0.8, 0.5], "Train Accuracy": [70.0, 90.0]}
