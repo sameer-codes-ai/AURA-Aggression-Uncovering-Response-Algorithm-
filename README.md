@@ -7,10 +7,11 @@
 
 **AURA (Aggression Uncovering Response Algorithm)** is a research project for video aggression and anomaly classification using Hugging Face VideoMAE (`MCG-NJU/videomae-base`). It prepares 16-frame clips, fine-tunes classifiers, evaluates on held-out videos, and supports sliding-window inference through a CLI and local dashboard.
 
-**Research preview.** On 592 held-out clips, the validation-selected checkpoint
-reached 51.52% accuracy and 0.1615 macro F1. Always predicting Normal reached
-54.05% accuracy. Five classes had zero recall. Use this project for experiments
-and controlled demonstrations only. See the [model card](MODEL_CARD.md) and
+**Research preview.** New training uses content-verified splits and a corrected
+VideoMAE loader. Its performance has not yet been evaluated. The historical
+51.52% result used a contaminated test split and is not a generalization estimate.
+Use AURA for experiments and controlled demonstrations only.
+See the [model card](MODEL_CARD.md) and
 [release checklist](docs/RELEASE.md).
 
 **Try the demo.** Download or clone the source and open [docs/index.html](docs/index.html)
@@ -54,7 +55,7 @@ AURA unifies heterogeneous surveillance benchmarks into a standardized 12-class 
 
 ## ⚙️ Installation & Setup
 
-Extract the source archive and open a terminal in the folder containing
+Clone the repository and open a terminal in the folder containing
 `requirements.txt`. Use **Python 3.12** in a virtual environment.
 
 ```powershell
@@ -88,26 +89,46 @@ python scripts/prepare_dataset.py organize
 python scripts/prepare_dataset.py process --workers 4
 
 # Assign whole videos to reproducible train/validation/test splits
-python scripts/prepare_dataset.py split --seed 42
+python scripts/prepare_dataset.py split --clean --seed 42 --manifest outputs/clean-seed42/splits.json
 
 # Verify the processed data
-python scripts/prepare_dataset.py verify-loader --split train --batch-size 4
+python scripts/prepare_dataset.py verify-loader --manifest outputs/clean-seed42/splits.json --split train --batch-size 1
 ```
 
-The split manifest references the existing frames and groups video assignments by
-source and label. Strata with fewer than three videos stay in training. Rebuild
-the manifest explicitly with `split --overwrite` after changing the clip
-inventory and start a new experiment if the assignments change. ShanghaiTech
-requires a `video_id,label` CSV using the unified labels in `configs/dataset.yaml`.
+If processed clips already exist, start at the split command. If the verified
+manifest already exists, use `verify-loader`; do not overwrite the prior run.
+The v2 manifest references existing frames, records per-clip digests and lists
+excluded paths with reasons. Identical sequences are deduplicated before
+stratification. Conflicting labels and ShanghaiTech clips without matching
+CSV annotations are excluded without deleting files. Groups with fewer than
+three videos stay in training. Use a new manifest and run name after data changes.
+Raw ShanghaiTech preprocessing requires a `video_id,label` CSV. To process just
+the other two sources, pass `--source real_life_violence --source ucf_crime`
+to `process`. Extract raw archives into the paths in `configs/dataset.yaml` first.
 
 ### 2. Model Fine-Tuning (`scripts/train.py`)
 ```powershell
 # Start a fresh run with held-out validation and keep its artifacts separate
-python scripts/train.py --device cpu --epochs 10 --batch-size 1 --checkpoint-dir checkpoints/holdout --log-dir logs/holdout
+python scripts/train.py --manifest outputs/clean-seed42/splits.json --device cpu --threads 4 --seed 42 --batch-size 1 --loss-type ce --class-weights none --balanced-sampling --monitor-metric val_f1 --no-early-stopping --checkpoint-dir checkpoints/clean-seed42 --log-dir logs/clean-seed42 --epochs 10
 
 # Continue to a higher total epoch count with the same split and training settings
-python scripts/train.py --device cpu --epochs 15 --batch-size 1 --resume checkpoints/holdout/latest.pt --checkpoint-dir checkpoints/holdout --log-dir logs/holdout
+python scripts/train.py --manifest outputs/clean-seed42/splits.json --device cpu --threads 4 --seed 42 --batch-size 1 --loss-type ce --class-weights none --balanced-sampling --monitor-metric val_f1 --no-early-stopping --checkpoint-dir checkpoints/clean-seed42 --log-dir logs/clean-seed42 --epochs 15 --resume checkpoints/clean-seed42/latest.pt
 ```
+
+Use a fresh checkpoint directory and log directory. Never resume an old
+checkpoint on a different split. Resume with the original training flags:
+changes to the loss, sampling, batch size or optimizer settings are rejected
+for new checkpoints. The CLI keeps the backbone frozen by default. Only use
+`--unfreeze-epoch` at run creation if full fine-tuning is intentional.
+The YAML controls dropout, gradient accumulation, gradient clipping and the
+number of ranked checkpoints (`best.pt`, `best-2.pt`, …). Each completed
+training pass is recoverable during validation; an interruption in the middle
+of a training pass requires replaying that epoch.
+
+The v1 split is supported only for historical analysis or continuing a legacy
+run, never for new training. For those legacy resumes explicitly repeat the
+original batch size, loss, class weights and sampling mode. Their checkpoints
+do not record all settings, so exact equivalence cannot be guaranteed.
 
 Training runs through the requested total epoch count by default. Validation
 still selects `best.pt`, and `latest.pt` records the most recent completed
@@ -117,23 +138,23 @@ to explicitly continue to the epoch target, including when resuming a run that
 previously stopped early. Resume from `latest.pt` to keep optimizer and history.
 
 If an interruption occurs during validation, resume with
-`--resume checkpoints/holdout/pending-validation.pt` and the original training
+`--resume checkpoints/clean-seed42/pending-validation.pt` and the original training
 settings. Training updates from that epoch are already saved. Validation starts
 again from its first clip. After validation completes, use `latest.pt`.
 
 ### 3. Quantitative Evaluation (`scripts/evaluate.py`)
 ```powershell
 # Calculate accuracy, F1 score, and export confusion matrix
-python scripts/evaluate.py --checkpoint checkpoints/holdout/best.pt --split test --output-dir outputs/holdout
+python scripts/evaluate.py --checkpoint checkpoints/clean-seed42/best.pt --split test --output-dir outputs/clean-seed42 --manifest outputs/clean-seed42/splits.json
 ```
 
 ### 4. Real-Time Inference (`scripts/infer.py`)
 ```powershell
 # Run inference on video file
-python scripts/infer.py --checkpoint checkpoints/holdout/best.pt --source sample_video.mp4 --output outputs/annotated.mp4
+python scripts/infer.py --checkpoint checkpoints/clean-seed42/best.pt --source sample_video.mp4 --output outputs/annotated.mp4
 
 # Run inference on live webcam stream (Press 'q' to exit)
-python scripts/infer.py --checkpoint checkpoints/holdout/best.pt --source 0
+python scripts/infer.py --checkpoint checkpoints/clean-seed42/best.pt --source 0
 ```
 
 ### 5. Web Monitoring Dashboard (`scripts/run_dashboard.py`)
@@ -143,7 +164,8 @@ python scripts/run_dashboard.py --device cpu --port 8000
 ```
 Open `http://127.0.0.1:8000` in your browser. If the port is unavailable, use
 `--port 0` and open the URL printed by the server. The dashboard looks for
-`best.pt` in `checkpoints/holdout/` then `checkpoints/holdout-seed42-retry/`.
+`best.pt` in `checkpoints/clean-seed42/` first, then in the legacy
+`checkpoints/holdout/` and `checkpoints/holdout-seed42-retry/` directories.
 Use `--checkpoint path/to/best.pt` to select another trusted checkpoint.
 The base VideoMAE model needs to be downloaded once or available in the local
 Hugging Face cache. Without a checkpoint, prediction controls stay disabled.
@@ -151,7 +173,9 @@ Hugging Face cache. Without a checkpoint, prediction controls stay disabled.
 Use short, trusted videos up to 64 MB, 600 frames and 1080p. CPU processing
 can take several minutes. Annotated WebM files remain in `outputs/web_uploads/`
 until removed. The server deletes the original upload after processing.
-Model Analytics shows only a matching held-out test report. Supply
+Model Analytics requires a verified test report with the loaded checkpoint’s
+SHA-256 digest, epoch, class order and split fingerprint. Legacy metrics without
+that evidence are hidden; their historical matrix remains in the offline report. Supply
 `--metrics path/to/metrics.json` if the report is stored elsewhere.
 Keep this server on localhost. Only the standalone results page in
 `docs/index.html` is intended for static web hosting.
@@ -170,16 +194,16 @@ locally. The font is distributed under the SIL Open Font License 1.1.
 ### 6. Attention Maps & Publication Plots (`scripts/visualize.py`)
 ```powershell
 # Plot measured training curves and held-out ROC/PR curves
-python scripts/visualize.py --history logs/holdout/history.json --predictions outputs/holdout/predictions.json --output-dir outputs/holdout/figures
+python scripts/visualize.py --history logs/clean-seed42/history.json --predictions outputs/clean-seed42/predictions.json --output-dir outputs/clean-seed42/figures
 
 # Generate an attention overlay for a specific video or frame directory
-python scripts/visualize.py --mode attention --checkpoint checkpoints/holdout/best.pt --source sample_video.mp4
+python scripts/visualize.py --mode attention --checkpoint checkpoints/clean-seed42/best.pt --source sample_video.mp4
 ```
 
 ### 7. Model Optimization & ONNX Export (`scripts/export_onnx.py`)
 ```powershell
 # Verify the FP32 export on validation clips
-python scripts/export_onnx.py --checkpoint checkpoints/holdout/best.pt --verify --verify-split val
+python scripts/export_onnx.py --checkpoint checkpoints/clean-seed42/best.pt --verify --verify-split val --manifest outputs/clean-seed42/splits.json
 ```
 
 ### 8. Optional Codebase Knowledge Graph (`graphify`)
@@ -196,11 +220,12 @@ python -m graphify query "How does class-balanced loss work?"
 
 ## Evaluation Status
 
-The corrected run through epoch 26 selected epoch 19 by validation macro F1
-(0.2423, with 56.42% accuracy). The historical 68.65% accuracy included training
-clips and is unsuitable for comparison. FP32 ONNX matched PyTorch on 12 validation
-clips. The experimental INT8 export failed verification. See the
-[model card](MODEL_CARD.md) for the held-out results and export comparison.
+The historical run selected epoch 19 by validation macro F1 through epoch 31.
+Eight test clips also appeared in training. Neither that run nor the older
+in-sample result should be used to claim performance on new videos. The historical
+INT8 export failed verification. See the [model card](MODEL_CARD.md) for details.
+For a new run, select settings on validation only. Evaluate the selected model
+on the test split once and report a majority baseline and per-class recall.
 
 ---
 

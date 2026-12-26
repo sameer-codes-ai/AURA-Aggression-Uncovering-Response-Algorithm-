@@ -1,14 +1,16 @@
-# AURA source prerelease
+# AURA repository publication checklist
 
-The first prerelease is a source-only research preview. Include the source,
+Publish the reviewed Git repository as a source-only research preview.
+No separate release ZIP is needed. Older local archives in `outputs/release/`
+are superseded and must not be distributed. Include the source,
 configuration, tests, license, and model card. Keep datasets, weights, exports,
 private drafts, and annotated videos out of the release.
 
 ## Candidate scope
 
 The [model card](../MODEL_CARD.md) records the split, checkpoint digest,
-class counts and export comparison. Epoch 19 scored 51.52% test accuracy
-against a 54.05% majority baseline and missed five classes entirely. Keep
+class counts and export comparison. Epoch 19 used a contaminated split.
+The offline results page is a historical diagnostic only. Keep
 predictions experimental. Exclude the INT8 export, which failed parity.
 
 The standalone [results page](index.html) contains aggregate counts only.
@@ -18,15 +20,32 @@ This page performs no inference. Keep the upload and camera server local.
 
 ## Release gates
 
-1. Commit the dataset, training, evaluation, inference, dashboard, and export
-   fixes. Review the exact contents of the proposed release commit.
+1. Review the proposed commit and all reachable history for private artifacts,
+   credentials and restricted data. Verify ignore rules and the git remote.
 2. Pass the offline test suite from a clean source snapshot and require a green
    Python 3.12 CPU workflow. Check the dataset and training CLI help and the
    dashboard JavaScript syntax from the snapshot.
-3. Verify checkpoint resume on the original split. Preserve the experiment's
-   existing validation protocol and checkpoint selection metric.
-4. Once checks are green, create a versioned research prerelease from that
-   commit and link the model card. Publish the source only.
+3. Verify fresh training and resume on a content-verified v2 split. Keep logs,
+   manifests, datasets and checkpoints out of Git. Update the model card after
+   evaluation; never relabel historical numbers as clean results.
+4. Obtain the repository owner's approval before pushing or changing visibility.
+   Publish the reviewed source commit only. A tag is optional.
+
+## Audit regression checks
+
+- **01, 03, 06–08, 21, 26:** Run the data, source and split tests. Verify that
+  the v2 manifest excludes duplicates, conflicting groups and unverified
+  ShanghaiTech clips. Confirm all selected files still match their digests.
+- **02, 09, 13:** Check the original query/value biases against the cache;
+  the model tests also cover missing tensors, dropout and weighted focal loss.
+- **04–05, 10–12, 14–16, 23:** Run training controls, recovery and provenance
+  tests. Verify strict score ranking, class order, optimizer settings, frozen
+  state and partial gradient accumulation.
+- **17–20, 22, 24–25:** Run inference, visualization and web tests, including
+  `node --test tests/test_dashboard_status.cjs`. Exercise a non-stride-aligned
+  upload and verify that a report from another checkpoint is hidden.
+- **27:** Publish from a reviewed Git revision. Ignore legacy ZIPs; do not
+  attach them to a release.
 
 ## Gates for a later model or hosted release
 
@@ -47,10 +66,10 @@ python scripts/run_dashboard.py --device cpu --threads 4 --port 0
 ```
 
 The server binds to loopback. Open the URL printed by the server. It first
-looks for `checkpoints/holdout/best.pt`, then for
+looks for `checkpoints/clean-seed42/best.pt`, then `checkpoints/holdout/best.pt` and
 `checkpoints/holdout-seed42-retry/best.pt`. Use `--checkpoint` and
 `--metrics` to select another checkpoint and matching test report.
-The source archive alone should have disabled prediction controls and a
+The source checkout alone should have disabled prediction controls and a
 working results link. With weights the status should show **Model Ready**.
 Check a short synthetic video through Video Analysis. Look for
 the final-window class and score, playable WebM annotation, and download

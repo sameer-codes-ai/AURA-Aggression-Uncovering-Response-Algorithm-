@@ -81,7 +81,7 @@ footer b { display:block; color:var(--ink); margin-bottom:4px }
 </div></header>
 <main class="wrap">
   <div class="row intro">
-    <div><h1>Video classification results</h1><p>VideoMAE Base · 592 held-out clips · 12 classes</p></div>
+    <div><h1>Historical classification results</h1><p>VideoMAE Base · 592 test clips · 12 classes</p></div>
     <button id="export">Download matrix ↓</button>
   </div>
   <div class="stats">
@@ -90,7 +90,7 @@ footer b { display:block; color:var(--ink); margin-bottom:4px }
     <article>Macro F1<strong>0.1615</strong>Equal class weights</article>
     <article>Zero recall<strong>5 of 12</strong>Classes with no hits</article>
   </div>
-  <aside>The model missed every test example of Abuse, Fire, Shooting, Arrest and Vandalism. Use it only for research and controlled demonstrations.</aside>
+  <aside>Historical run only. Eight test clips also appeared in training, so this was not an independent evaluation. The model missed every test example of Abuse, Fire, Shooting, Arrest and Vandalism.</aside>
   <div class="explorer">
     <section>
       <h2>Confusion matrix</h2>
@@ -106,7 +106,7 @@ footer b { display:block; color:var(--ink); margin-bottom:4px }
   </div>
   <footer>
     <div><b>How to read the chart</b>Each cell shows how often the model predicted a column for clips in that row. Brighter cells represent a larger share of the row. The bars show counts and percentages for the selected class.</div>
-    <div><b>About this checkpoint</b>Epoch 19 had the best validation macro F1 (0.2423) through epoch 26. Small class counts make recall estimates uncertain. This offline report uses aggregate predictions from the test split.</div>
+    <div><b>About this checkpoint</b>Epoch 19 had the best validation macro F1 (0.2423) through epoch 31. This historical experiment predates the verified split and attention-weight fixes. No new-run results are shown.</div>
   </footer>
   <noscript>Enable JavaScript to explore the confusion matrix.</noscript>
 </main>

@@ -12,9 +12,23 @@
 
 ## Performance & Evaluation
 
-### Isolated validation split
+### Verified-data run (not yet evaluated)
 
-The run through epoch 26 used a frozen VideoMAE backbone and trained its linear
+Use the v2 manifest for fresh training. On the audited inventory it references
+3,582 distinct ordered frame sequences (2,506 train, 538 validation, 538 test).
+Of 3,940 processed clips, 330 ShanghaiTech clips lacked verifiable annotations,
+four clips had conflicting labels and 24 were redundant copies. Exclusion is
+logical: the original files are unchanged. Equality of frame hashes catches
+exact duplicates, not re-encodes or overlapping views. This is a new partition
+of previously studied sources, not an independent external benchmark.
+
+Fresh initialization maps the original attention query/value biases and checks
+the encoder before freezing it. Old checkpoints retain their original biases.
+No accuracy or speed result below describes this new training procedure.
+
+### Historical run: contaminated validation and test splits
+
+The run through epoch 31 used a frozen VideoMAE backbone and trained its linear
 classification head with balanced sampling and cross-entropy. The deterministic
 video-level split contains 2,756 training, 592 validation, and 592 test clips.
 Epoch 19 was selected by validation macro F1. Its validation accuracy was
@@ -30,7 +44,13 @@ Use Transformers 5.14.1 to load this checkpoint. A clean install of 5.27.1
 rejected the saved attention key biases in all twelve encoder layers.
 Keep strict checkpoint loading enabled when comparing environments.
 
-### Held-out test results for epoch 19
+### Historical test results for epoch 19
+
+The original manifest had 15 pairs of identical clips across splits: eight
+train/test, five train/validation and two validation/test. One identical pair
+was Normal in training and Violence in test. The historical loader also lost
+pretrained query and value biases in all 12 encoder layers. These numbers are
+for debugging only; they cannot establish independent generalization.
 
 The classifier correctly labeled 305 of 592 test clips. Always predicting
 Normal correctly labels 320. Macro F1 gives each of the 12 classes equal weight.
@@ -83,7 +103,8 @@ experimental. These measurements do not establish real-time performance.
 - **Optimizer**: AdamW (\(lr = 5 \times 10^{-5}\), batch size = 4)
 
 The original validation loader included training clips. Exclude those numbers
-from claims about generalization. The results above use the corrected split.
+from claims about generalization. The later epoch-19 results also have the
+cross-split duplicate problem described above.
 
 ---
 
@@ -115,7 +136,7 @@ model = AURAVideoMAEClassifier(
     label2id=config.labels,
 )
 manager = CheckpointManager("checkpoints")
-manager.load_checkpoint("checkpoints/holdout/best.pt", model)
+manager.load_checkpoint("checkpoints/clean-seed42/best.pt", model)
 
 # Run inference on video file
 engine = InferenceEngine(model=model, config=config)

@@ -88,20 +88,20 @@ The `AURAVideoMAEClassifier` in `aura/model.py` wraps Hugging Face's `VideoMAEFo
 ```powershell
 # 1. Preprocess Clips
 python scripts/prepare_dataset.py process --workers 4
-python scripts/prepare_dataset.py split --seed 42
+python scripts/prepare_dataset.py split --clean --seed 42 --manifest outputs/clean-seed42/splits.json
 
 # 2. Fine-Tune Model
-python scripts/train.py --device cpu --epochs 10 --batch-size 1 --checkpoint-dir checkpoints/holdout --log-dir logs/holdout
+python scripts/train.py --manifest outputs/clean-seed42/splits.json --device cpu --threads 4 --seed 42 --batch-size 1 --loss-type ce --class-weights none --balanced-sampling --monitor-metric val_f1 --no-early-stopping --checkpoint-dir checkpoints/clean-seed42 --log-dir logs/clean-seed42 --epochs 10
 
 # 3. Evaluate Metrics & Confusion Matrix
-python scripts/evaluate.py --checkpoint checkpoints/holdout/best.pt --split test --output-dir outputs/holdout
+python scripts/evaluate.py --checkpoint checkpoints/clean-seed42/best.pt --split test --output-dir outputs/clean-seed42 --manifest outputs/clean-seed42/splits.json
 
 # 4. Run Video Inference
-python scripts/infer.py --checkpoint checkpoints/holdout/best.pt --source sample.mp4 --output outputs/annotated.mp4
+python scripts/infer.py --checkpoint checkpoints/clean-seed42/best.pt --source sample.mp4 --output outputs/annotated.mp4
 
 # 5. Launch Web Dashboard
-python scripts/run_dashboard.py --checkpoint checkpoints/holdout/best.pt --port 8000
+python scripts/run_dashboard.py --checkpoint checkpoints/clean-seed42/best.pt --port 8000
 
 # 6. Export and check FP32 ONNX on validation clips
-python scripts/export_onnx.py --checkpoint checkpoints/holdout/best.pt --verify --verify-split val
+python scripts/export_onnx.py --checkpoint checkpoints/clean-seed42/best.pt --verify --verify-split val --manifest outputs/clean-seed42/splits.json
 ```
