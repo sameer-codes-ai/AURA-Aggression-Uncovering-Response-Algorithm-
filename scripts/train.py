@@ -22,7 +22,8 @@ if str(PROJECT_ROOT) not in sys.path:
 from aura.config import ConfigurationError, DatasetConfig
 from aura.dataset import AURAVideoDataset, DatasetLoadError, create_dataloader
 from aura.model import AURAVideoMAEClassifier, ModelError
-from aura.splits import split_fingerprint
+from aura.provenance import validate_input
+from aura.splits import MANIFEST_NAME, split_fingerprint, split_fingerprint_matches
 from aura.training import Trainer
 
 LOGGER = logging.getLogger(__name__)
@@ -44,6 +45,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to training configuration YAML.",
     )
     parser.add_argument("--epochs", type=int, default=None, help="Number of training epochs.")
+    parser.add_argument("--manifest", type=Path, help="Path to the verified split manifest.")
     parser.add_argument(
         "--early-stopping", action=argparse.BooleanOptionalAction, default=None,
         help="Allow validation stagnation to end training before the epoch target; "
@@ -132,10 +134,22 @@ def build_parser() -> argparse.ArgumentParser:
 def load_train_settings(train_config_path: Path) -> dict[str, Any]:
     """Load default training settings from YAML configuration."""
     if not _YAML_AVAILABLE or not train_config_path.is_file():
-        return {}
+        raise ValueError(f"Cannot load training settings from {train_config_path}.")
     with train_config_path.open("r", encoding="utf-8") as handle:
         raw = yaml.safe_load(handle) or {}
-    return raw if isinstance(raw, dict) else {}
+    if not isinstance(raw, dict):
+        raise ValueError("Training configuration must be a YAML mapping.")
+    return raw
+
+
+def check_run_paths(checkpoints: Path, logs: Path, resume: Path | None) -> None:
+    """Refuse accidental overwrites before opening writers or loading a model."""
+    if resume is not None:
+        if resume.resolve().parent != checkpoints.resolve():
+            raise ValueError("--checkpoint-dir must match the resume checkpoint directory.")
+        return
+    if any(checkpoints.glob("*.pt")) or (logs / "history.json").exists():
+        raise ValueError("Existing run detected. Use new checkpoint and log directories or --resume.")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -171,9 +185,42 @@ def main(argv: list[str] | None = None) -> int:
             if args.freeze_backbone is not None
             else train_defaults.get("freeze_backbone", True)
         )
-        unfreeze_epoch = args.unfreeze_epoch or train_defaults.get("unfreeze_epoch")
-        checkpoint_dir = args.checkpoint_dir or train_defaults.get("checkpoint_dir", "checkpoints")
-        log_dir = args.log_dir or train_defaults.get("log_dir", "logs")
+        unfreeze_epoch = (args.unfreeze_epoch if args.unfreeze_epoch is not None
+                          else train_defaults.get("unfreeze_epoch"))
+        if unfreeze_epoch is not None and unfreeze_epoch < 1:
+            raise ValueError("--unfreeze-epoch must be positive.")
+        checkpoint_dir = args.checkpoint_dir or (
+            args.resume.parent if args.resume else Path(train_defaults.get("checkpoint_dir", "checkpoints"))
+        )
+        log_dir = args.log_dir or Path(train_defaults.get("log_dir", "logs"))
+        check_run_paths(checkpoint_dir, log_dir, args.resume)
+        manifest = args.manifest or dataset_config.processed_dir / MANIFEST_NAME
+        fingerprint = split_fingerprint(dataset_config.processed_dir, args.manifest)
+        if args.resume is None and (
+            not fingerprint or json.loads(manifest.read_text(encoding="utf-8"))["version"] != 2
+        ):
+            raise ValueError("Fresh training requires a clean v2 split. Run prepare_dataset.py split "
+                             "--clean --manifest <new.json> and pass that file with --manifest.")
+        legacy = False
+        if args.resume:
+            # Inspect on the meta device without retaining another copy of the full model.
+            saved = torch.load(args.resume, map_location="meta", weights_only=True)
+            state = (saved.get("config") or {}).get("trainer") or {}
+            saved_id = state.get("dataset_fingerprint")
+            if saved_id and split_fingerprint_matches(dataset_config.processed_dir, saved_id, args.manifest):
+                fingerprint = saved_id
+            elif saved_id or fingerprint:
+                raise ValueError("Resume requires the original split manifest.")
+            legacy = "experiment" not in state
+            if legacy and any(option is None for option in (
+                args.batch_size, args.loss_type, args.class_weights, args.balanced_sampling
+            )):
+                raise ValueError("Legacy resume: specify the original --batch-size, --loss-type, "
+                                 "--class-weights and --[no-]balanced-sampling settings.")
+            if legacy:
+                LOGGER.warning("Legacy resume: preserving zero classifier dropout and no gradient clipping.")
+                train_defaults.update(dropout_rate=0.0, max_grad_norm=None)
+            del saved
         model_name = train_defaults.get("pretrained_model_name", "MCG-NJU/videomae-base")
 
         device_str = args.device
@@ -187,7 +234,8 @@ def main(argv: list[str] | None = None) -> int:
         LOGGER.info("Loading preprocessed training dataset...")
         try:
             train_dataset = AURAVideoDataset(
-                dataset_config.processed_dir, split="train", config=dataset_config
+                dataset_config.processed_dir, split="train", config=dataset_config,
+                manifest_path=args.manifest,
             )
         except DatasetLoadError as error:
             LOGGER.error("Cannot initialize training dataset: %s", error)
@@ -204,7 +252,8 @@ def main(argv: list[str] | None = None) -> int:
         if not args.no_validation:
             try:
                 val_dataset = AURAVideoDataset(
-                    dataset_config.processed_dir, split="val", config=dataset_config
+                    dataset_config.processed_dir, split="val", config=dataset_config,
+                    manifest_path=args.manifest,
                 )
                 if not len(val_dataset):
                     raise DatasetLoadError("Validation split is empty.")
@@ -276,6 +325,7 @@ def main(argv: list[str] | None = None) -> int:
             focal_gamma=focal_gamma,
         )
 
+        validate_input(model, dataset_config)
         trainer = Trainer(
             model=model,
             train_dataloader=train_loader,
@@ -294,7 +344,9 @@ def main(argv: list[str] | None = None) -> int:
             early_stopping_min_delta=train_defaults.get("early_stopping_min_delta", 0.001),
             unfreeze_epoch=unfreeze_epoch,
             monitor_metric=monitor_metric,
-            dataset_fingerprint=split_fingerprint(dataset_config.processed_dir),
+            dataset_fingerprint=fingerprint,
+            experiment={"pretrained_model": model_name, "seed": args.seed,
+                        "class_weights_mode": class_weights_mode, "balanced_sampling": balanced_sampling},
         )
 
         start_epoch = trainer.resume(args.resume) if args.resume else 1

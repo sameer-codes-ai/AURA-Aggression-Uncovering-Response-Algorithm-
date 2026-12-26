@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+from hashlib import file_digest
 import json
 import logging
 import math
@@ -13,6 +14,7 @@ from typing import Any, Callable
 from uuid import uuid4
 
 from aura.dataset import AURAVideoDataset, create_dataloader
+from aura.provenance import model_contract, validate_checkpoint
 from aura.state import TrainingState, TrainingStateMachine
 
 LOGGER = logging.getLogger(__name__)
@@ -136,7 +138,7 @@ class CheckpointManager:
             "optimizer_state_dict": optimizer.state_dict() if optimizer is not None else None,
             "scheduler_state_dict": scheduler.state_dict() if scheduler is not None else None,
             "metrics": metrics or {},
-            "config": extra_config or {},
+            "config": {**(extra_config or {}), "model_contract": model_contract(model)},
             "timestamp": time.time(),
         }
 
@@ -166,7 +168,12 @@ class CheckpointManager:
         if not path.is_file():
             raise FileNotFoundError(f"Checkpoint file does not exist: {path}")
 
-        checkpoint = torch.load(path, map_location=device, weights_only=True)
+        with path.open("rb") as handle:
+            digest = file_digest(handle, "sha256").hexdigest()
+            handle.seek(0)
+            checkpoint = torch.load(handle, map_location=device, weights_only=True)
+        validate_checkpoint(model, (checkpoint.get("config") or {}).get("model_contract"))
+        checkpoint["checkpoint_sha256"] = digest
 
         if hasattr(model, "model") and hasattr(model.model, "load_state_dict"):
             model.model.load_state_dict(checkpoint["model_state_dict"])
@@ -272,6 +279,7 @@ class Trainer:
         gradient_accumulation_steps: int = 1,
         max_grad_norm: float | None = None,
         save_top_k: int = 1,
+        experiment: dict[str, Any] | None = None,
     ) -> None:
         self.model = model
         self.train_dataloader = train_dataloader
@@ -293,6 +301,22 @@ class Trainer:
             raise ValueError("save_top_k must be a positive integer.")
         self.save_top_k = save_top_k
         self.selected_score: float | None = None
+        weights = getattr(model, "class_weights_tensor", None)
+        self.experiment = {
+            **(experiment or {}),
+            "batch_size": getattr(train_dataloader, "batch_size", None),
+            "sampler": type(getattr(train_dataloader, "sampler", None)).__name__,
+            "loss_type": getattr(model, "loss_type", None),
+            "class_weights": weights.detach().cpu().tolist() if weights is not None else None,
+            "label_smoothing": getattr(model, "label_smoothing", None),
+            "focal_gamma": getattr(model, "focal_gamma", None),
+            "dropout_rate": getattr(model, "dropout_rate", None),
+            "freeze_backbone": getattr(model, "freeze_backbone_flag", None),
+            "learning_rate": learning_rate, "weight_decay": weight_decay,
+            "gradient_accumulation_steps": gradient_accumulation_steps,
+            "max_grad_norm": max_grad_norm, "save_top_k": save_top_k,
+            "min_delta": early_stopping_min_delta,
+        }
 
         self.checkpoint_manager = CheckpointManager(checkpoint_dir)
         stopping_mode = "max" if monitor_metric in {"val_f1", "val_acc"} else "min"
@@ -345,6 +369,14 @@ class Trainer:
         state = (checkpoint.get("config") or {}).get("trainer")
         params = dict(self.model.named_parameters())
         saved_fingerprint = (state or {}).get("dataset_fingerprint")
+        saved_settings = (state or {}).get("experiment")
+        if saved_settings is not None:
+            changed = sorted(k for k in self.experiment.keys() | saved_settings.keys()
+                             if self.experiment.get(k) != saved_settings.get(k))
+            if changed:
+                raise ValueError("Cannot resume with changed training settings: " + ", ".join(changed))
+        else:
+            LOGGER.warning("Legacy checkpoint: training settings cannot be fully verified.")
         if saved_fingerprint is not None and saved_fingerprint != self.dataset_fingerprint:
             raise ValueError("Cannot resume with a different dataset split manifest.")
         if not saved_fingerprint and self.dataset_fingerprint:
@@ -365,6 +397,10 @@ class Trainer:
             trainable = set(state["trainable"])
             for name, param in params.items():
                 param.requires_grad_(name in trainable)
+            if hasattr(self.model, "freeze_backbone_flag"):
+                self.model.freeze_backbone_flag = not any(
+                    name.startswith("model.videomae.") for name in trainable
+                )
             optimizer_names = state.get("optimizer_names")
             self.history = list(state["history"])
             self.best_loss = state["best_loss"]
@@ -422,6 +458,7 @@ class Trainer:
         return {"trainer": {
             "monitor_metric": self.monitor_metric,
             "dataset_fingerprint": self.dataset_fingerprint,
+            "experiment": self.experiment,
             "unfreeze_epoch": self.unfreeze_epoch,
             "has_validation": self.val_dataloader is not None,
             "trainable": [name for name, param in params.items() if param.requires_grad],
