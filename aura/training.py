@@ -485,6 +485,11 @@ class Trainer:
             torch.nn.utils.clip_grad_norm_(params, self.max_grad_norm, error_if_nonfinite=True)
         self.optimizer.step()
 
+    def _forward_batch(self, batch: dict[str, Any], labels: Any) -> dict[str, Any]:
+        if "features" in batch:
+            return self.model.classify_features(batch["features"].to(self.device), labels)
+        return self.model(pixel_values=batch["pixel_values"].to(self.device), labels=labels)
+
     def train_epoch(self, epoch: int) -> MetricsSummary:
         """Run one training epoch."""
         tracker = MetricsTracker()
@@ -502,13 +507,12 @@ class Trainer:
             if not _TORCH_AVAILABLE:
                 continue
 
-            pixel_values = batch["pixel_values"].to(self.device)
             labels = batch["labels"].to(self.device)
 
             if self.optimizer is not None and not accumulated:
                 self.optimizer.zero_grad()
 
-            outputs = self.model(pixel_values=pixel_values, labels=labels)
+            outputs = self._forward_batch(batch, labels)
             loss = outputs["loss"]
             logits = outputs["logits"]
 
@@ -525,6 +529,7 @@ class Trainer:
             if _TQDM_AVAILABLE and hasattr(dataloader_iter, "set_postfix"):
                 current_summary = tracker.get_summary(include_f1=False)
                 dataloader_iter.set_postfix(
+                    refresh=False,
                     loss=f"{current_summary.loss:.4f}",
                     acc=f"{current_summary.accuracy:.4f}",
                 )
@@ -554,15 +559,15 @@ class Trainer:
 
             with torch.no_grad():
                 for batch in dataloader_iter:
-                    pixel_values = batch["pixel_values"].to(self.device)
                     labels = batch["labels"].to(self.device)
-                    outputs = self.model(pixel_values=pixel_values, labels=labels)
+                    outputs = self._forward_batch(batch, labels)
                     loss_val = outputs["loss"].item() if outputs["loss"] is not None else 0.0
                     tracker.update(loss_val, outputs["logits"], labels)
 
                     if _TQDM_AVAILABLE and hasattr(dataloader_iter, "set_postfix"):
                         current_summary = tracker.get_summary(include_f1=False)
                         dataloader_iter.set_postfix(
+                            refresh=False,
                             val_loss=f"{current_summary.loss:.4f}",
                             val_acc=f"{current_summary.accuracy:.4f}",
                         )
@@ -608,7 +613,9 @@ class Trainer:
             epoch=epoch, metrics=metrics, extra_config=self._checkpoint_config(),
         )
 
-    def fit(self, start_epoch: int = 1) -> dict[str, Any]:
+    def fit(
+        self, start_epoch: int = 1, *, feature_cache_dir: Path | None = None,
+    ) -> dict[str, Any]:
         """Execute full training and validation across epochs."""
         LOGGER.info("Starting VideoMAE training from epoch %d to %d on device: %s", start_epoch, self.epochs, self.device)
         if self.val_dataloader is not None:
@@ -623,6 +630,20 @@ class Trainer:
                 raise ValueError(f"No epochs to train: --epochs must be at least {start_epoch}.")
             if self.pending_validation is not None and self.pending_validation[0] != start_epoch:
                 raise ValueError("The starting epoch must match the pending validation checkpoint.")
+            if feature_cache_dir is not None:
+                from aura.feature_cache import cache_directory, cached_dataloader
+
+                if self.unfreeze_epoch is not None:
+                    raise ValueError("Feature caching cannot be combined with scheduled unfreezing.")
+                directory = cache_directory(feature_cache_dir, self.model, self.dataset_fingerprint)
+                LOGGER.info("Using frozen VideoMAE feature cache: %s", directory)
+                self.train_dataloader = cached_dataloader(
+                    self.train_dataloader, self.model, directory, self.device,
+                )
+                if self.val_dataloader is not None:
+                    self.val_dataloader = cached_dataloader(
+                        self.val_dataloader, self.model, directory, self.device,
+                    )
             if self.unfreeze_epoch is not None and start_epoch > self.unfreeze_epoch:
                 self._unfreeze()
             for epoch in range(start_epoch, self.epochs + 1):

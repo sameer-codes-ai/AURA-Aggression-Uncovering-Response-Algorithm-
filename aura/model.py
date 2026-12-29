@@ -213,6 +213,22 @@ class AURAVideoMAEClassifier(nn.Module):
         total = sum(p.numel() for p in self.model.parameters())
         return (trainable, total)
 
+    def extract_features(self, pixel_values: torch.Tensor) -> torch.Tensor:
+        """Pool VideoMAE tokens exactly as the classifier does, before trainable fc_norm."""
+        if not self.freeze_backbone_flag or self.model.videomae.training:
+            raise ModelError("Feature extraction requires a frozen encoder in evaluation mode.")
+        tokens = self.model.videomae(pixel_values).last_hidden_state
+        return tokens.mean(1) if self.model.fc_norm is not None else tokens[:, 0]
+
+    def classify_features(self, features: torch.Tensor, labels: torch.Tensor) -> dict[str, Any]:
+        """Run the trainable head, including its existing classifier dropout hook."""
+        if not self.freeze_backbone_flag:
+            raise ModelError("Cached features cannot train an unfrozen encoder.")
+        if self.model.fc_norm is not None:
+            features = self.model.fc_norm(features)
+        logits = self.model.classifier(features)
+        return {"logits": logits, "loss": self.compute_loss(logits, labels)}
+
     def compute_loss(self, logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
         """Compute class-balanced or focal loss to prevent class collapse on rare categories."""
         if not _TORCH_AVAILABLE:

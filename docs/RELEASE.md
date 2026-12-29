@@ -8,10 +8,11 @@ private drafts, and annotated videos out of the release.
 
 ## Candidate scope
 
-The [model card](../MODEL_CARD.md) records the split, checkpoint digest,
-class counts and export comparison. Epoch 19 used a contaminated split.
-The offline results page is a historical diagnostic only. Keep
-predictions experimental. Exclude the INT8 export, which failed parity.
+The [model card](../MODEL_CARD.md#v2-split-epoch-204) records the v2 split,
+the checkpoint selected at epoch 204 and the aggregate test results. The
+run completed 500 epochs. The offline results page covers the older epoch-19
+experiment with known cross-split overlaps. Keep predictions experimental.
+The historical INT8 export failed parity and stays outside the release.
 
 The standalone [results page](index.html) contains aggregate counts only.
 Open it directly or serve that single file from a static host. Select Violence
@@ -20,14 +21,18 @@ This page performs no inference. Keep the upload and camera server local.
 
 ## Release gates
 
-1. Review the proposed commit and all reachable history for private artifacts,
-   credentials and restricted data. Verify ignore rules and the git remote.
+1. Review the proposed commit and its reachable history for private artifacts,
+   credentials and restricted data. Verify ignore rules and the Git remote.
+   When changing visibility on an existing GitHub repository, review the Actions
+   logs and commit author email addresses. A new repository built from a
+   reviewed source snapshot can keep the existing history private.
+   [GitHub visibility documentation](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility)
 2. Pass the offline test suite from a clean source snapshot and require a green
    Python 3.12 CPU workflow. Check the dataset and training CLI help and the
    dashboard JavaScript syntax from the snapshot.
 3. Verify fresh training and resume on a content-verified v2 split. Keep logs,
-   manifests, datasets and checkpoints out of Git. Update the model card after
-   evaluation; never relabel historical numbers as clean results.
+   manifests, datasets and checkpoints out of Git. Match any new evaluation
+   results to the selected checkpoint and split before updating the model card.
 4. Obtain the repository owner's approval before pushing or changing visibility.
    Publish the reviewed source commit only. A tag is optional.
 
@@ -49,9 +54,9 @@ This page performs no inference. Keep the upload and camera server local.
 
 ## Gates for a later model or hosted release
 
-- Finish training and use validation macro F1 for model selection. Evaluate the
-  selected checkpoint once on the separate test split. Report macro F1,
-  per-class support and recall, the confusion matrix, and a majority baseline.
+- Use validation macro F1 for model selection. Confirm performance on separately
+  collected data after tuning informed by the v2 test audit. Report macro F1,
+  per-class support and recall, the confusion matrix and a majority baseline.
 - Verify dataset and base-model redistribution terms before sharing artifacts.
 - Benchmark the selected checkpoint and its ONNX export on representative clips.
 - Treat public hosting as a separate deliverable with authentication,

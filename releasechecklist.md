@@ -15,16 +15,16 @@ private drafts, and annotated videos out of the release.
 2. Pass the offline test suite from a clean source snapshot and require a green
    Python 3.12 CPU workflow. Check the dataset and training CLI help and the
    dashboard JavaScript syntax from the snapshot.
-3. Confirm content verification and training recovery on the v2 manifest.
-   Keep the epoch-19 historical report labeled as contaminated.
+3. Confirm content verification, feature cache reuse and training recovery on
+   the v2 manifest. Keep the epoch-19 historical report labeled as contaminated.
 4. Review repository history and confirm owner approval before pushing
    or changing visibility. Link the model card. Publish the source only.
 
 ## Gates for a later model or hosted release
 
-- Finish training and use validation macro F1 for model selection. Evaluate the
-  selected checkpoint once on the separate test split. Report macro F1,
-  per-class support and recall, the confusion matrix, and a majority baseline.
+- Use validation macro F1 for model selection. Confirm performance on separately
+  collected data after tuning informed by the v2 test audit. Report macro F1,
+  per-class support and recall, the confusion matrix and a majority baseline.
 - Verify dataset and base-model redistribution terms before sharing artifacts.
 - Benchmark the selected checkpoint and its ONNX export on representative clips.
 - Treat public hosting as a separate deliverable with authentication,

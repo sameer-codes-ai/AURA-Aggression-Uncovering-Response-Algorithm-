@@ -7,15 +7,15 @@
 
 **AURA (Aggression Uncovering Response Algorithm)** is a research project for video aggression and anomaly classification using Hugging Face VideoMAE (`MCG-NJU/videomae-base`). It prepares 16-frame clips, fine-tunes classifiers, evaluates on held-out videos, and supports sliding-window inference through a CLI and local dashboard.
 
-**Research preview.** New training uses content-verified splits and a corrected
-VideoMAE loader. Its performance has not yet been evaluated. The historical
-51.52% result used a contaminated test split and is not a generalization estimate.
-Use AURA for experiments and controlled demonstrations only.
-See the [model card](MODEL_CARD.md) and
+**Research preview.** The CPU run selected epoch 204 out of 500 by validation
+macro-F1. On 538 test clips from the v2 split, that checkpoint reached
+**0.180 macro-F1 and 51.9% accuracy**. Follow-up review found suspected footage
+overlaps across splits. Use AURA for experiments and controlled demonstrations.
+See the [model card](MODEL_CARD.md#v2-split-epoch-204) and
 [release checklist](docs/RELEASE.md).
 
 **Try the demo.** Download or clone the source and open [docs/index.html](docs/index.html)
-in a browser to explore the recorded test results by class. It works offline
+in a browser to explore the historical epoch-19 confusion matrix. It works offline
 without any installation. For new predictions, run the local dashboard below
 with your own trained checkpoint. The source package excludes datasets and weights.
 
@@ -108,12 +108,26 @@ to `process`. Extract raw archives into the paths in `configs/dataset.yaml` firs
 
 ### 2. Model Fine-Tuning (`scripts/train.py`)
 ```powershell
-# Start a fresh run with held-out validation and keep its artifacts separate
-python scripts/train.py --manifest outputs/clean-seed42/splits.json --device cpu --threads 4 --seed 42 --batch-size 1 --loss-type ce --class-weights none --balanced-sampling --monitor-metric val_f1 --no-early-stopping --checkpoint-dir checkpoints/clean-seed42 --log-dir logs/clean-seed42 --epochs 10
+# Start a fresh CPU run with cached features and held-out validation
+python scripts/train.py --manifest outputs/clean-seed42/splits.json --device cpu --threads 12 --freeze-backbone --cache-features --seed 42 --batch-size 1 --loss-type ce --class-weights none --balanced-sampling --monitor-metric val_f1 --no-early-stopping --checkpoint-dir checkpoints/clean-seed42 --log-dir logs/clean-seed42 --epochs 10
 
 # Continue to a higher total epoch count with the same split and training settings
-python scripts/train.py --manifest outputs/clean-seed42/splits.json --device cpu --threads 4 --seed 42 --batch-size 1 --loss-type ce --class-weights none --balanced-sampling --monitor-metric val_f1 --no-early-stopping --checkpoint-dir checkpoints/clean-seed42 --log-dir logs/clean-seed42 --epochs 15 --resume checkpoints/clean-seed42/latest.pt
+python scripts/train.py --manifest outputs/clean-seed42/splits.json --device cpu --threads 12 --freeze-backbone --cache-features --seed 42 --batch-size 1 --loss-type ce --class-weights none --balanced-sampling --monitor-metric val_f1 --no-early-stopping --checkpoint-dir checkpoints/clean-seed42 --log-dir logs/clean-seed42 --epochs 15 --resume checkpoints/clean-seed42/latest.pt
 ```
+
+With `--cache-features`, the first run encodes each training and validation
+clip once, one clip at a time. If extraction stops, repeat the same command
+to reuse completed clips. The cache lives in `outputs/videomae-features/`
+by default. Use `--cache-features <directory>` to choose another location.
+The CLI still verifies the v2 manifest at startup. Changes to the split or
+encoder weights select a separate cache.
+
+Training and validation then read pooled features from RAM. The classifier,
+optional normalization layer, dropout and balanced sampling still run each
+epoch. `--batch-size` controls the head update batch size. Larger batches
+reduce optimizer steps and can change training results. Adjust `--threads`
+for your CPU. Omit `--cache-features` for an unfrozen backbone or scheduled
+unfreezing. Checkpoints remain compatible with evaluation and inference.
 
 Use a fresh checkpoint directory and log directory. Never resume an old
 checkpoint on a different split. Resume with the original training flags:
@@ -220,12 +234,17 @@ python -m graphify query "How does class-balanced loss work?"
 
 ## Evaluation Status
 
-The historical run selected epoch 19 by validation macro F1 through epoch 31.
-Eight test clips also appeared in training. Neither that run nor the older
-in-sample result should be used to claim performance on new videos. The historical
-INT8 export failed verification. See the [model card](MODEL_CARD.md) for details.
-For a new run, select settings on validation only. Evaluate the selected model
-on the test split once and report a majority baseline and per-class recall.
+The v2 split run trained a classifier on cached features from frozen VideoMAE.
+Validation macro-F1 peaked at **0.298 at epoch 204** and ended at **0.267 at
+epoch 500**. The test split contained seven Abuse and four Shooting clips.
+Epoch 204 missed all of them. Predicting Normal for every test clip yielded
+49.6% accuracy. The model card reports per-class results and split limitations.
+[Epoch-204 results](MODEL_CARD.md#v2-split-epoch-204)
+
+The archived epoch-19 report includes identical clips across splits. Its
+INT8 export also failed verification. For a new run, select settings on
+validation only. Evaluate the selected model on a separate test split and
+report a majority baseline and per-class recall. [Historical results](MODEL_CARD.md#historical-test-results-for-epoch-19)
 
 ---
 
@@ -255,5 +274,6 @@ outputs/                # Evaluation reports, plots, annotated videos, and web u
 
 ## 📜 License
 
-The AURA source is available under the [MIT License](LICENSE). Datasets and
-third-party model weights are obtained separately under their respective terms.
+The AURA source uses the [MIT License](LICENSE). Obtain datasets and
+third-party weights separately under their respective terms. The upstream
+VideoMAE checkpoint lists a CC BY-NC 4.0 license. [VideoMAE model card](https://huggingface.co/MCG-NJU/videomae-base)

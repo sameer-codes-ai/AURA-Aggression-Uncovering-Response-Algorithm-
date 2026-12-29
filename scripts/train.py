@@ -69,6 +69,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Freeze VideoMAE backbone parameters.",
     )
     parser.add_argument(
+        "--cache-features", type=Path, nargs="?", const=Path("outputs/videomae-features"),
+        metavar="DIR",
+        help="Cache frozen train/validation features on disk (default: outputs/videomae-features). "
+             "Extract one clip at a time, then use --batch-size for the head.",
+    )
+    parser.add_argument(
         "--unfreeze-epoch",
         type=int,
         default=None,
@@ -201,6 +207,8 @@ def main(argv: list[str] | None = None) -> int:
                           else train_defaults.get("unfreeze_epoch"))
         if unfreeze_epoch is not None and unfreeze_epoch < 1:
             raise ValueError("--unfreeze-epoch must be positive.")
+        if args.cache_features is not None and (not freeze_backbone or unfreeze_epoch is not None):
+            raise ValueError("--cache-features requires a frozen backbone without --unfreeze-epoch.")
         checkpoint_dir = args.checkpoint_dir or (
             args.resume.parent if args.resume else Path(train_defaults.get("checkpoint_dir", "checkpoints"))
         )
@@ -208,10 +216,11 @@ def main(argv: list[str] | None = None) -> int:
         check_run_paths(checkpoint_dir, log_dir, args.resume)
         manifest = args.manifest or dataset_config.processed_dir / MANIFEST_NAME
         fingerprint = split_fingerprint(dataset_config.processed_dir, args.manifest)
-        if args.resume is None and (
+        if (args.resume is None or args.cache_features is not None) and (
             not fingerprint or json.loads(manifest.read_text(encoding="utf-8"))["version"] != 2
         ):
-            raise ValueError("Fresh training requires a clean v2 split. Run prepare_dataset.py split "
+            raise ValueError("Fresh training and feature caching require a clean v2 split. "
+                             "Run prepare_dataset.py split "
                              "--clean --manifest <new.json> and pass that file with --manifest.")
         legacy = False
         if args.resume:
@@ -367,7 +376,7 @@ def main(argv: list[str] | None = None) -> int:
             if trainer.writer is not None:
                 trainer.writer.close()
             raise
-        summary = trainer.fit(start_epoch=start_epoch)
+        summary = trainer.fit(start_epoch=start_epoch, feature_cache_dir=args.cache_features)
         history_path = Path(log_dir) / "history.json"
         history_path.parent.mkdir(parents=True, exist_ok=True)
         history_path.write_text(json.dumps(summary["history"], indent=2) + "\n", encoding="utf-8")

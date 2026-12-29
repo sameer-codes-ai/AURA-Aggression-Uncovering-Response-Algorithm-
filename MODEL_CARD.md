@@ -12,19 +12,52 @@
 
 ## Performance & Evaluation
 
-### Verified-data run (not yet evaluated)
+### V2 split, epoch 204
 
-Use the v2 manifest for fresh training. On the audited inventory it references
-3,582 distinct ordered frame sequences (2,506 train, 538 validation, 538 test).
-Of 3,940 processed clips, 330 ShanghaiTech clips lacked verifiable annotations,
-four clips had conflicting labels and 24 were redundant copies. Exclusion is
-logical: the original files are unchanged. Equality of frame hashes catches
-exact duplicates, not re-encodes or overlapping views. This is a new partition
-of previously studied sources, not an independent external benchmark.
+The seed-42 v2 manifest assigns 3,582 ordered frame sequences from UCF-Crime
+and Real-Life Violence to 2,506 training, 538 validation and 538 test clips.
+Of 3,940 processed clips, the manifest excludes 330 ShanghaiTech clips with
+unverified annotations, four clips with conflicting labels and 24 redundant
+copies. The manifest verifies exact frame contents and groups by source video
+ID. Later visual review found suspected shared footage under different IDs
+across train/validation and train/test. Treat the reported results as
+exploratory.
 
-Fresh initialization maps the original attention query/value biases and checks
-the encoder before freezing it. Old checkpoints retain their original biases.
-No accuracy or speed result below describes this new training procedure.
+The CPU run trained the linear head on cached features from a frozen VideoMAE
+encoder. Fresh initialization restored the pretrained attention query and
+value biases. Training used batch size 1, balanced sampling and cross-entropy.
+The run reached epoch 500. Validation macro-F1 selected epoch 204 at 0.2980.
+At epoch 500, validation macro-F1 was 0.2672.
+
+| Test predictor | Correct / total | Accuracy | Macro-F1 |
+| --- | ---: | ---: | ---: |
+| Epoch 204 | 279 / 538 | 51.86% | 0.1804 |
+| Always Normal | 267 / 538 | 49.63% | 0.0553 |
+
+| Class | Test clips | Correct | Recall |
+| --- | ---: | ---: | ---: |
+| Normal | 267 | 127 | 47.57% |
+| Violence | 163 | 135 | 82.82% |
+| Abuse | 7 | 0 | 0.00% |
+| Robbery | 22 | 5 | 22.73% |
+| Accident | 19 | 1 | 5.26% |
+| Explosion | 4 | 0 | 0.00% |
+| Burglary | 13 | 1 | 7.69% |
+| Fire | 6 | 0 | 0.00% |
+| Theft | 19 | 8 | 42.11% |
+| Shooting | 4 | 0 | 0.00% |
+| Arrest | 7 | 1 | 14.29% |
+| Vandalism | 7 | 1 | 14.29% |
+
+Accuracy was 39 of 240 (16.25%) on UCF-Crime and 240 of 298 (80.54%)
+on Real-Life Violence, which contributes only Normal and Violence examples.
+Several classes have fewer than ten test clips. Uniformly drawing 16 frames
+across a video can miss brief events, even when the video has a correct label.
+The test split also informed subsequent error analysis. Use separately collected
+data for confirmation after tuning.
+
+- Split SHA-256 `7a4cd5091ae77b17a28dac30634d02fa43a66e2e50976dbf7a93a72715d7d5c7`
+- Checkpoint SHA-256 `61a25b2d4dc5a68d7a7753f006b465e2a671a1823f74114e0bcedaa334fbbdb0`
 
 ### Historical run: contaminated validation and test splits
 

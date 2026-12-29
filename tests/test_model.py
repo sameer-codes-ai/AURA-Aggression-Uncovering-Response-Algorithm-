@@ -30,6 +30,7 @@ def local_videomae(monkeypatch):
             num_labels=num_labels, id2label=id2label, label2id=label2id,
             hidden_size=16, num_hidden_layers=2, num_attention_heads=4, intermediate_size=32,
             image_size=16, patch_size=8, num_frames=4,
+            use_mean_pooling=name != "first-token",
         )
         state = VideoMAEForVideoClassification(config).state_dict()
         for layer in range(config.num_hidden_layers):
@@ -59,7 +60,8 @@ def test_model_initialization_without_crash() -> None:
         assert model.freeze_backbone_flag is True
 
 
-def test_clean_cli_training_resume_and_dashboard_report(tmp_path):
+@pytest.mark.parametrize("cached", [False, True])
+def test_clean_cli_training_resume_and_dashboard_report(tmp_path, monkeypatch, cached):
     """Run the real CLIs end-to-end with local, miniature VideoMAE weights."""
     from PIL import Image
     from aura.config import DatasetConfig
@@ -88,8 +90,25 @@ def test_clean_cli_training_resume_and_dashboard_report(tmp_path):
     common = ["--config", str(config), "--manifest", str(manifest), "--device", "cpu"]
     options = common + ["--checkpoint-dir", str(checkpoints), "--log-dir", str(tmp_path / "log"),
                         "--loss-type", "ce", "--class-weights", "none", "--batch-size", "1"]
+    cache = tmp_path / "features"
+    if cached:
+        options += ["--cache-features", str(cache)]
     assert train.main(options + ["--epochs", "1"]) == 0
-    assert train.main(options + ["--epochs", "2", "--resume", str(checkpoints / "latest.pt")]) == 0
+    with monkeypatch.context() as patch:
+        if cached:
+            from aura.dataset import AURAVideoDataset
+
+            entries = list(cache.rglob("*.npz"))
+            assert len(entries) == 6
+            assert {entry.stem.split("-")[0] for entry in entries} == {"train", "val"}
+
+            def unexpected(*args):
+                pytest.fail("A warm cache must skip both decoding and encoding.")
+
+            patch.setattr(AURAVideoDataset, "_load_frames", unexpected)
+            patch.setattr(AURAVideoMAEClassifier, "extract_features", unexpected)
+        resume = options + ["--epochs", "2", "--resume", str(checkpoints / "latest.pt")]
+        assert train.main(resume) == 0
     best = checkpoints / "best.pt"
     assert evaluate.main(common + ["--checkpoint", str(best), "--split", "test",
                                    "--output-dir", str(tmp_path)]) == 0
@@ -106,6 +125,100 @@ def test_clean_cli_training_resume_and_dashboard_report(tmp_path):
     assert handler._evaluation_report()["total_samples"] == 2
     handler.checkpoint_sha256 = "0" * 64
     assert "message" in handler._evaluation_report()
+
+
+@pytest.mark.parametrize("name", ["native", "first-token"])
+def test_cached_head_matches_logits_loss_dropout_and_gradients(name):
+    model = AURAVideoMAEClassifier(
+        pretrained_model_name_or_path=name, num_classes=3, dropout_rate=0.3, loss_type="focal",
+    )
+    pixels = torch.randn(2, 4, 3, 16, 16)
+    labels = torch.tensor([1, 0])
+    model.eval()
+    features = model.extract_features(pixels)
+    assert features.shape == (2, 16)
+    assert not features.requires_grad
+    torch.testing.assert_close(
+        model(pixels)["logits"], model.classify_features(features, labels)["logits"],
+    )
+
+    model.train()
+    torch.manual_seed(7)
+    direct = model(pixels, labels)
+    direct["loss"].backward()
+    grads = {n: p.grad.clone() for n, p in model.named_parameters() if p.requires_grad}
+    model.zero_grad()
+    torch.manual_seed(7)
+    cached = model.classify_features(features, labels)
+    torch.testing.assert_close(cached["logits"], direct["logits"])
+    torch.testing.assert_close(cached["loss"], direct["loss"])
+    cached["loss"].backward()
+    for n, p in model.named_parameters():
+        if p.requires_grad:
+            torch.testing.assert_close(p.grad, grads[n])
+        else:
+            assert p.grad is None
+
+
+def test_cache_depends_on_split_and_frozen_encoder_only(tmp_path):
+    from aura.feature_cache import cache_directory
+
+    model = AURAVideoMAEClassifier()
+    directory = cache_directory(tmp_path, model, "split-a")
+    assert cache_directory(tmp_path, model, "split-b") != directory
+    with torch.no_grad():
+        model.model.classifier.weight.add_(1)
+        model.model.fc_norm.weight.add_(1)
+        assert cache_directory(tmp_path, model, "split-a") == directory
+        next(model.model.videomae.parameters()).add_(1)
+        assert cache_directory(tmp_path, model, "split-a") != directory
+    model.unfreeze_backbone()
+    with pytest.raises(ValueError, match="fully frozen"):
+        cache_directory(tmp_path, model, "split-a")
+
+
+def test_partial_feature_cache_recovers_without_resampling(tmp_path, monkeypatch):
+    from PIL import Image
+
+    from aura.dataset import AURAVideoDataset, create_dataloader
+    from aura.feature_cache import cache_directory, cached_dataloader
+
+    for i in range(3):
+        clip = tmp_path / "train" / f"clip-{i}"
+        clip.mkdir(parents=True)
+        (clip / "metadata.json").write_text(json.dumps({"label": "A" if i else "B"}))
+        for frame in range(4):
+            Image.new("RGB", (16, 16), (i, frame, 0)).save(clip / f"{frame}.png")
+
+    dataset = AURAVideoDataset(tmp_path, split="train")
+    loader = create_dataloader(dataset, batch_size=2, balanced_sampling=True)
+    model = AURAVideoMAEClassifier(num_classes=2)
+    directory = cache_directory(tmp_path, model, "split")
+    rng_state = torch.get_rng_state()
+    cold = cached_dataloader(loader, model, directory, torch.device("cpu"))
+    assert torch.equal(torch.get_rng_state(), rng_state)
+    assert cold.batch_sampler is loader.batch_sampler
+    (directory / "train-1.npz").write_bytes(b"truncated")
+    (directory / "train-2.npz").unlink()
+    decoded = []
+    load_frames = dataset._load_frames
+
+    def record(paths):
+        decoded.append(paths[0].parent.name)
+        return load_frames(paths)
+
+    monkeypatch.setattr(dataset, "_load_frames", record)
+    rebuilt = cached_dataloader(loader, model, directory, torch.device("cpu"))
+    assert decoded == ["clip-1", "clip-2"]
+    torch.testing.assert_close(cold.dataset, rebuilt.dataset)
+    assert [len(batch["labels"]) for batch in rebuilt] == [2, 1]
+
+
+def test_caching_rejects_unfreeze_epoch(caplog):
+    from scripts import train
+
+    assert train.main(["--cache-features", "--unfreeze-epoch", "2"]) == 2
+    assert "without --unfreeze-epoch" in caplog.text
 
 
 def test_model_freezing_and_unfreezing_logic() -> None:
